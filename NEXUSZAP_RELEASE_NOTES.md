@@ -47,6 +47,10 @@ Após o deploy, use estes caminhos na página de marca:
 /brand-assets/nexuszap-logo-thumbnail.png
 ```
 
+### Navegação compacta NexusZap
+
+Defina `NEXUSZAP_COMPACT_NAV=true` no ambiente do Chatwoot para reduzir a barra lateral a Conversas, Contatos, Relatórios e Configurações. O modo compacto preserva os atalhos essenciais dentro de cada grupo e apenas simplifica a interface; permissões e URLs diretas continuam sob as regras normais do Chatwoot.
+
 ### Escopo e implantação
 
 - Esta branch é apenas de atualização e validação; ela **não aciona deploy automaticamente**.

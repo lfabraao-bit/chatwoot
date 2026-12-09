@@ -62,6 +62,9 @@ const { t } = useI18n();
 const isACustomBrandedInstance = useMapGetter(
   'globalConfig/isACustomBrandedInstance'
 );
+const isNexusZapCompactNav = computed(
+  () => window.globalConfig?.NEXUSZAP_COMPACT_NAV === 'true'
+);
 const isRTL = useMapGetter('accounts/isRTL');
 
 const { width: windowWidth } = useWindowSize();
@@ -1034,6 +1037,42 @@ const menuItems = computed(() => {
         activeOn: ['dashboard_app_view'],
       })),
     });
+  }
+
+  if (isNexusZapCompactNav.value) {
+    const compactNavigation = {
+      Conversation: ['All', 'Mentions', 'Unattended', 'Channels'],
+      Contacts: ['All Contacts'],
+      Reports: [
+        'Report Overview',
+        'Report Conversation',
+        'Reports Agent',
+        'Reports Inbox',
+      ],
+      Settings: [
+        'Settings Account Settings',
+        'Settings Agents',
+        'Settings Inboxes',
+        'Settings Templates',
+        'Settings Labels',
+        'Settings Automation',
+        'Settings Agent Bots',
+        'Settings Macros',
+        'Settings Canned Responses',
+        'Settings Integrations',
+      ],
+    };
+
+    return items
+      .filter(item =>
+        Object.prototype.hasOwnProperty.call(compactNavigation, item.name)
+      )
+      .map(item => ({
+        ...item,
+        children: item.children?.filter(child =>
+          compactNavigation[item.name].includes(child.name)
+        ),
+      }));
   }
 
   return items;
