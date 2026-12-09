@@ -13,7 +13,7 @@ module Whatsapp::Session::Inbound::MediaAttachment
     media = Whatsapp::Session::Inbound::MessageWriter.media_in(inbound)
     return if media.nil? || media.ref.blank?
 
-    backend = message.inbox.channel.session_backend
+    backend = Whatsapp::Groups::Admission.media_channel(message).session_backend
     return unless backend.class.inline_media?
 
     command = Whatsapp::Session::Model::Commands::MessageDownloadMedia.new(chat: inbound.chat, message_id: message.source_id,
@@ -31,6 +31,7 @@ module Whatsapp::Session::Inbound::MediaAttachment
       file: { io: payload.io, filename: filename(media, payload, message), content_type: payload.mime || media.mime }
     )
     attachment.meta = { is_recorded_audio: true } if media.voice_note
+    attachment.meta = { is_video_note: true } if media.video_note
     attachment
   end
 

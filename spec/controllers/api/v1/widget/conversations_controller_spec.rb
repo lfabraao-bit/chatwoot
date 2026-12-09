@@ -71,10 +71,11 @@ RSpec.describe '/api/v1/widget/conversations/toggle_typing', type: :request do
       expect(response).to have_http_status(:success)
       json_response = response.parsed_body
       expect(json_response['id']).not_to be_nil
-      expect(json_response['contact']['email']).to eq 'contact-email@chatwoot.com'
-      expect(json_response['contact']['phone_number']).to be_nil
-      expect(contact.reload.additional_attributes['claimed_phone_number']).to eq '+919745313456'
-      expect(json_response['contact']['name']).to eq 'contact-name'
+      expect(json_response).not_to have_key('contact')
+      expect(json_response['messages'].first['sender']).to eq('type' => 'contact')
+      # The phone is held back as an unverified claim (UnprovenContactMergeGuard), never saved.
+      expect(contact.reload).to have_attributes(email: 'contact-email@chatwoot.com', phone_number: nil, name: 'contact-name')
+      expect(contact.additional_attributes['claimed_phone_number']).to eq '+919745313456'
     end
 
     it 'creates a conversation with correct message and custom attributes' do
@@ -107,9 +108,38 @@ RSpec.describe '/api/v1/widget/conversations/toggle_typing', type: :request do
       expect(response).to have_http_status(:success)
       json_response = response.parsed_body
       expect(json_response['id']).not_to be_nil
-      expect(json_response['contact']['email']).to be_nil
-      expect(json_response['contact']['name']).to eq 'alphy'
+      expect(contact.reload).to have_attributes(email: nil, name: 'alphy')
       expect(json_response['messages'][0]['content']).to eq 'This is a test message'
+    end
+
+    # Upstream merges here (chatwoot/chatwoot#16689). The fork does not: nothing in the request proves
+    # the visitor is that customer, so the email stays a claim on the visitor (UnprovenContactMergeGuard).
+    it 'keeps the visitor apart from the identified contact with the same email' do
+      identified_contact = create(:contact, account: account, identifier: 'customer-1', email: 'contact-email@chatwoot.com', name: 'Customer')
+
+      post '/api/v1/widget/conversations',
+           headers: { 'X-Auth-Token' => token },
+           params: conversation_params,
+           as: :json
+
+      expect(response).to have_http_status(:success)
+      expect(account.conversations.find_by(display_id: response.parsed_body['id']).contact_id).to eq contact.id
+      expect(contact.reload.additional_attributes['claimed_email']).to eq 'contact-email@chatwoot.com'
+      expect(identified_contact.reload.conversations).to be_empty
+    end
+
+    it 'keeps the visitor apart from an identified contact on an inbox that requires identity validation' do
+      web_widget.update!(hmac_mandatory: true)
+      identified_contact = create(:contact, account: account, identifier: 'customer-1', email: 'contact-email@chatwoot.com')
+
+      post '/api/v1/widget/conversations',
+           headers: { 'X-Auth-Token' => token },
+           params: conversation_params,
+           as: :json
+
+      expect(response).to have_http_status(:success)
+      expect(account.conversations.find_by(display_id: response.parsed_body['id']).contact_id).to eq contact.id
+      expect(identified_contact.reload.conversations).to be_empty
     end
 
     it 'keeps the session on its own contact when the email belongs to an existing contact' do
@@ -134,7 +164,7 @@ RSpec.describe '/api/v1/widget/conversations/toggle_typing', type: :request do
       expect(response).to have_http_status(:success)
       json_response = response.parsed_body
       expect(json_response['id']).not_to be_nil
-      expect(json_response['contact']['id']).to eq contact.id
+      expect(contact_inbox.reload.contact_id).to eq contact.id
       expect(contact.reload.additional_attributes).to include('claimed_email' => existing_contact.email,
                                                               'claimed_phone_number' => '+919745313456')
       expect(json_response['custom_attributes']['order_id']).to eq '12345'
@@ -205,8 +235,7 @@ RSpec.describe '/api/v1/widget/conversations/toggle_typing', type: :request do
            as: :json
 
       expect(response).to have_http_status(:success)
-      json_response = response.parsed_body
-      expect(json_response['contact']['phone_number']).to be_nil
+      expect(contact_inbox.reload.contact.phone_number).to be_nil
     end
   end
 
@@ -371,7 +400,8 @@ RSpec.describe '/api/v1/widget/conversations/toggle_typing', type: :request do
              params: params,
              as: :json
 
-        expect(response).to have_http_status(:success)
+        expect(response).to have_http_status(:no_content)
+        expect(response.body).to be_empty
         conversation.reload
         # conversation custom attributes should not have "product_name" key with value "Chatwoot"
         expect(conversation.custom_attributes).not_to include('product_name' => 'Chatwoot')

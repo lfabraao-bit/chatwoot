@@ -10,6 +10,10 @@ class Cloudflare::BaseCloudflareZoneService
     }
   end
 
+  def fetch_hostnames(hostname)
+    HTTParty.get("#{BASE_URI}/zones/#{zone_id}/custom_hostnames?hostname=#{hostname}", headers: headers)
+  end
+
   def api_token
     InstallationConfig.find_by(name: 'CLOUDFLARE_API_KEY')&.value
   end
@@ -36,6 +40,6 @@ class Cloudflare::BaseCloudflareZoneService
     ssl_settings['cf_status'] = ssl_record&.dig('status')
     ssl_settings['cf_verification_errors'] = verification_errors
 
-    portal.update!(ssl_settings: ssl_settings)
+    portal.update(ssl_settings: ssl_settings)
   end
 end

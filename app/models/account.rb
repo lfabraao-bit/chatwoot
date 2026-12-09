@@ -66,10 +66,9 @@ class Account < ApplicationRecord # rubocop:disable Metrics/ClassLength
   store_accessor :settings, :auto_resolve_after, :auto_resolve_message, :auto_resolve_ignore_waiting
 
   store_accessor :settings, :audio_transcriptions, :auto_resolve_label, :auto_translate, :translation_provider
-  store_accessor :settings, :captain_models, :captain_features
+  store_accessor :settings, :captain_models, :captain_features, :captain_auto_resolve_mode
   store_accessor :settings, :reporting_timezone
-  store_accessor :settings, :keep_pending_on_bot_failure
-  store_accessor :settings, :captain_auto_resolve_mode, :captain_false_promise_harness_enabled
+  store_accessor :settings, :keep_pending_on_bot_failure, :copilot_classic_layout
   store_accessor :settings, :enforce_mfa
   # Email only. The dashboard, favicon and PWA stay on the installation's brand; see Brand.
   store_accessor :settings, :brand_name, :brand_url, :brand_color
@@ -100,12 +99,20 @@ class Account < ApplicationRecord # rubocop:disable Metrics/ClassLength
   has_many :custom_filters, dependent: :destroy_async
   has_many :dashboard_apps, dependent: :destroy_async
   has_many :data_imports, dependent: :destroy_async
+  has_many :data_exports, dependent: :destroy
   has_many :email_channels, dependent: :destroy_async, class_name: '::Channel::Email'
   has_many :facebook_pages, dependent: :destroy_async, class_name: '::Channel::FacebookPage'
   has_many :instagram_channels, dependent: :destroy_async, class_name: '::Channel::Instagram'
   has_many :tiktok_channels, dependent: :destroy_async, class_name: '::Channel::Tiktok'
+  has_one :shopify_custom_app, dependent: :destroy, class_name: 'Shopify::CustomApp'
   has_many :hooks, dependent: :destroy_async, class_name: 'Integrations::Hook'
-  has_many :inboxes, dependent: :destroy_async
+  # The account's real inboxes. The hidden inbox that keeps its WhatsApp group conversations
+  # (Whatsapp::Groups::SystemInbox) is left out, so no listing, lookup by id, plan limit or
+  # billing count reaches it; reports reach it through inboxes_with_system.
+  has_many :inboxes, -> { where(whatsapp_groups_system: false) }, dependent: :destroy_async, inverse_of: :account
+  has_one :whatsapp_groups_inbox, -> { where(whatsapp_groups_system: true) }, class_name: 'Inbox', dependent: :destroy_async,
+                                                                              inverse_of: :account
+  has_many :inboxes_with_system, class_name: 'Inbox', dependent: nil, inverse_of: :account
   has_many :internal_chat_categories, class_name: 'InternalChat::Category', dependent: :destroy_async
   has_many :internal_chat_channels, class_name: 'InternalChat::Channel', dependent: :destroy_async
   has_many :labels, dependent: :destroy_async
@@ -131,6 +138,8 @@ class Account < ApplicationRecord # rubocop:disable Metrics/ClassLength
 
   has_one_attached :contacts_export
   has_one_attached :brand_logo_email
+  include AccountScopedAttachment
+  validates_attachment_within_account :brand_logo_email
 
   enum :locale, LANGUAGES_CONFIG.map { |key, val| [val[:iso_639_1_code], key] }.to_h, prefix: true
   enum :status, { active: 0, suspended: 1 }

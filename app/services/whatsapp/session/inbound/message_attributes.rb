@@ -14,18 +14,40 @@ class Whatsapp::Session::Inbound::MessageAttributes
   HISTORY_MEDIA = 'history_media'.freeze
 
   # Unsupported for good, as opposed to an imported file that is still waiting for its bytes.
+  # A history card whose header is gone is marked apart (`media_unavailable`), since the
+  # card itself still reads.
   def self.given_up?(message)
     attributes = message.content_attributes || {}
+    return true if attributes['media_unavailable'].present?
+
     attributes['is_unsupported'].present? && attributes[HISTORY_MEDIA].blank?
   end
 
-  def initialize(inbound:, imported: false)
+  # `relay` is set for a group message, filed in the group's conversation in the account's system
+  # inbox (Whatsapp::Groups::Relay): it is read as the account sees it, and it names the inbox
+  # that delivered it, which is where its file is fetched.
+  # `via` is the inbox of the thread being written to. The inbox delivering this copy is that
+  # one or a relay's, and is kept with a file the import defers.
+  def initialize(inbound:, imported: false, relay: nil, via: nil)
     @inbound = inbound
     @imported = imported
+    @relay = relay
+    @via = via
   end
 
+  def source_inbox = @relay&.delivered_by || @via
+
   def to_h
-    origin.merge(body).compact
+    origin.merge(quote, body, delivery).compact
+  end
+
+  def incoming?
+    @relay.nil? ? inbound.incoming? : @relay.incoming
+  end
+
+  # The inbox of another of the account's numbers that wrote a group message (Whatsapp::Groups::Relay).
+  def sent_via_inbox_id
+    @relay&.sent_via&.id unless incoming?
   end
 
   # A rich card with no text and no media header renders as an empty bubble, which is
@@ -48,7 +70,10 @@ class Whatsapp::Session::Inbound::MessageAttributes
 
   def content = inbound.content
   def content_type = content&.wire_type
-  def incoming? = inbound.incoming?
+
+  def delivery
+    { Whatsapp::Groups::Admission::DELIVERED_BY => @relay&.delivered_by&.id }
+  end
 
   # A card with readable text stays a card: only its header is missing, and marking the whole
   # row unsupported would hide the text and buttons it does have.
@@ -75,7 +100,6 @@ class Whatsapp::Session::Inbound::MessageAttributes
       # rewriting it, both of which move what the contact answers to without moving who
       # wrote the message.
       external_author: author_identity,
-      in_reply_to_external_id: inbound.quoted_id.presence,
       referral: inbound.referral.presence,
       # Not the same statement as `external_created_at`, which every session message
       # carries: this one says the row was filed after the fact, which is what a report
@@ -86,6 +110,15 @@ class Whatsapp::Session::Inbound::MessageAttributes
       # Read off the level the importer writes it under, which is where that is decided.
       history_archive: (true if imported && Import::SilentWrite.archive?)
     }
+  end
+
+  # What the message quotes. A question asked from a catalog quotes a product, and its
+  # quoted_id (product_inquiry_<id>) names no message: following it would draw a "quoted
+  # message not found" box over every such question. The product, empty or not, is the quote.
+  def quote
+    return { quoted_product: inbound.quoted_product.to_h } if inbound.quoted_product
+
+    { in_reply_to_external_id: inbound.quoted_id.presence }
   end
 
   # What the row says about a body it does not have, and what a later fetch would need to
@@ -99,10 +132,27 @@ class Whatsapp::Session::Inbound::MessageAttributes
       unsupported_reason: (content.reason if content_type == 'unsupported'),
       # What arrived in the body's place, for whoever investigates the placeholder later.
       unsupported_detail: (content.detail if content_type == 'unsupported'),
-      # The key is HISTORY_MEDIA, spelled out so the hash keeps one syntax.
-      history_media: (true if imported && unfetchable_media?),
-      pending_media: pending_media,
       rich: (content.to_content_attribute if content_type == 'rich')
+    }.merge(history_file)
+  end
+
+  # What a history file whose bytes did not come needs to be asked for later. The header of
+  # a card with readable text counts too: the card is not marked unsupported, but the header
+  # is still worth asking for.
+  def history_file
+    file = pending_media
+    pending = imported && file.present?
+    {
+      # The key is HISTORY_MEDIA, spelled out so the hash keeps one syntax.
+      history_media: (true if pending),
+      pending_media: file,
+      # The chat the file is asked for under: the provider files a history message in the
+      # chat the event named, which for a direct chat is not always the address the
+      # contact was resolved to (see Whatsapp::Session::HistoryMedia.chat_for).
+      pending_chat: (inbound.chat&.to_h if pending),
+      # Whenever a descriptor is written, imported or not: a live placeholder that recovers a
+      # file without a reference is fetched later too, and only through the session that saw it.
+      pending_media_inbox: (source_inbox&.id if file.present?)
     }
   end
 
@@ -133,7 +183,8 @@ class Whatsapp::Session::Inbound::MessageAttributes
     return if media.nil? || media.ref.present?
 
     Whatsapp::Session::Model::Content::Media.new(
-      kind: media.kind, mime: media.mime, filename: media.filename, voice_note: media.voice_note
+      kind: media.kind, mime: media.mime, filename: media.filename, voice_note: media.voice_note,
+      video_note: media.video_note
     ).to_h
   end
 end

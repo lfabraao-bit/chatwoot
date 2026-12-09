@@ -70,7 +70,7 @@ RSpec.describe Whatsapp::Session::Inbound::Handlers::MessageReceived do
     message = inbox.messages.find_by(source_id: '3EB0IMG1')
     expect(message.content).to eq('olha isso')
     expect(message.attachments).to be_empty
-    expect(Whatsapp::Session::MediaFetchJob).to have_been_enqueued.with(message, hash_including('kind' => 'image'), anything)
+    expect(Whatsapp::Session::MediaFetchJob).to have_been_enqueued.with(message, hash_including('kind' => 'image'), anything, anything)
   end
 
   # The message and chat locks it runs under last 30 seconds: a download that outlived them
@@ -86,7 +86,7 @@ RSpec.describe Whatsapp::Session::Inbound::Handlers::MessageReceived do
 
     message = inbox.messages.find_by(source_id: '3EB0IMG1')
     expect(message.attachments).to be_empty
-    expect(Whatsapp::Session::MediaFetchJob).to have_been_enqueued.with(message, hash_including('kind' => 'image'), anything)
+    expect(Whatsapp::Session::MediaFetchJob).to have_been_enqueued.with(message, hash_including('kind' => 'image'), anything, anything)
   end
 
   # The file did not come with the message: `media.download_failed` is what says whether it
@@ -105,14 +105,18 @@ RSpec.describe Whatsapp::Session::Inbound::Handlers::MessageReceived do
   end
 
   # A history batch is hundreds of messages under one chat lease: downloading each inline
-  # would hold the chat for the whole batch's worth of files.
-  it 'leaves an imported message to the fetch job' do
+  # would hold the chat for the whole batch's worth of files. A fetch job of its own would
+  # skip the inbox's switch and window, so the file waits for the drain, with the reference
+  # the provider finds it by.
+  it 'leaves an imported message to the inbox drain' do
     conversation = create(:conversation, inbox: inbox, account: inbox.account)
 
     message = Whatsapp::Session::Inbound::MessageWriter.new(conversation: conversation, inbound: inbound, imported: true).perform
 
     expect(message.attachments).to be_empty
     expect(WebMock).not_to have_requested(:post, "#{base}/message/download")
-    expect(Whatsapp::Session::MediaFetchJob).to have_been_enqueued.with(message, hash_including('kind' => 'image'), anything)
+    expect(Whatsapp::Session::MediaFetchJob).not_to have_been_enqueued
+    expect(Whatsapp::Session::HistoryMedia.pending?(message.reload)).to be(true)
+    expect(message.content_attributes.dig('pending_media', 'ref', 'id')).to eq('3EB0IMG1')
   end
 end

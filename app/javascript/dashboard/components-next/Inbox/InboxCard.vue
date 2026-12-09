@@ -46,6 +46,9 @@ const getMessageClasses = {
 };
 
 const primaryActor = computed(() => props.inboxItem?.primaryActor);
+const isAvailable = computed(
+  () => props.inboxItem?.available !== false && !!primaryActor.value
+);
 const meta = computed(() => primaryActor.value?.meta);
 // Conversations expose the sender under primaryActor.meta.sender; internal chat
 // notifications (channel primary actor) carry it on the message secondary actor.
@@ -69,14 +72,23 @@ const lastActivityAt = computed(() => {
   return timestamp ? shortTimestamp(dynamicTime(timestamp)) : '';
 });
 
-const menuItems = computed(() => [
-  {
-    key: isUnread.value ? 'mark_as_read' : 'mark_as_unread',
-    icon: isUnread.value ? 'mail' : 'mail-unread',
-    label: t(`INBOX.MENU_ITEM.MARK_AS_${isUnread.value ? 'READ' : 'UNREAD'}`),
-  },
-  { key: 'delete', icon: 'delete', label: t('INBOX.MENU_ITEM.DELETE') },
-]);
+const menuItems = computed(() => {
+  const deleteItem = {
+    key: 'delete',
+    icon: 'delete',
+    label: t('INBOX.MENU_ITEM.DELETE'),
+  };
+  if (!isAvailable.value) return [deleteItem];
+
+  return [
+    {
+      key: isUnread.value ? 'mark_as_read' : 'mark_as_unread',
+      icon: isUnread.value ? 'mail' : 'mail-unread',
+      label: t(`INBOX.MENU_ITEM.MARK_AS_${isUnread.value ? 'READ' : 'UNREAD'}`),
+    },
+    deleteItem,
+  ];
+});
 
 const messageClasses = computed(() => ({
   emphasis: isUnread.value
@@ -87,22 +99,22 @@ const messageClasses = computed(() => ({
     : getMessageClasses.normal,
 }));
 
-const formatPushMessage = message => {
-  if (message.startsWith(': ')) {
-    return message.slice(2);
+const messageParts = computed(() => {
+  if (!isAvailable.value) {
+    return {
+      senderLabel: '',
+      message: t('INBOX.LIST.CONVERSATION_UNAVAILABLE'),
+    };
   }
 
-  return message.replace(/^([^:]+):/g, (match, name) => {
-    return `<span class="${messageClasses.value.emphasis}">${name}:</span>`;
-  });
-};
+  const body = props.inboxItem?.pushMessageBody || '';
+  if (body.startsWith(': ')) {
+    return { senderLabel: '', message: body.slice(2) };
+  }
 
-const formattedMessage = computed(() => {
-  const messageContent = `<span class="${messageClasses.value.normal}">${formatPushMessage(props.inboxItem?.pushMessageBody || '')}</span>`;
-
-  return isUnread.value
-    ? `<span class="inline-flex flex-shrink-0 w-2 h-2 mb-px rounded-full bg-n-iris-10 ltr:mr-1 rtl:ml-1"></span> ${messageContent}`
-    : messageContent;
+  const match = body.match(/^[^:]+:/);
+  const senderLabel = match ? match[0] : '';
+  return { senderLabel, message: body.slice(senderLabel.length) };
 });
 
 const notificationDetails = computed(() => {
@@ -161,19 +173,35 @@ onBeforeMount(contextMenuActions.close);
 <template>
   <div
     role="button"
-    class="flex flex-col w-full gap-1 p-3 transition-all duration-300 ease-in-out cursor-pointer"
+    class="flex flex-col w-full gap-1 p-3 transition-all duration-300 ease-in-out"
+    :class="{ 'cursor-pointer': isAvailable }"
     @contextmenu="contextMenuActions.open($event)"
-    @click="emit('click')"
+    @click="isAvailable && emit('click')"
   >
     <div class="flex items-start gap-2">
       <Avatar
-        :name="assigneeMeta.name"
-        :src="assigneeMeta.thumbnail"
+        :name="assigneeMeta?.name || ''"
+        :src="assigneeMeta?.thumbnail"
         :size="20"
         rounded-full
         class="mt-1"
       />
-      <p v-dompurify-html="formattedMessage" class="mb-0 line-clamp-2" />
+      <p class="mb-0 line-clamp-2">
+        <template v-if="isUnread">
+          <span
+            class="inline-flex flex-shrink-0 w-2 h-2 mb-px rounded-full bg-n-iris-10 ltr:mr-1 rtl:ml-1"
+          />{{ ' ' }}
+        </template>
+        <span :class="messageClasses.normal">
+          <span
+            v-if="messageParts.senderLabel"
+            :class="messageClasses.emphasis"
+          >
+            {{ messageParts.senderLabel }}
+          </span>
+          <span>{{ messageParts.message }}</span>
+        </span>
+      </p>
     </div>
     <div class="flex items-center justify-between h-6 gap-2">
       <div class="flex items-center flex-1 min-w-0 gap-1">
@@ -216,6 +244,7 @@ onBeforeMount(contextMenuActions.close);
       </div>
       <div class="flex items-center flex-shrink-0 gap-2">
         <SLACardLabel
+          v-if="isAvailable"
           v-show="hasSlaThreshold"
           ref="slaCardLabel"
           :conversation="primaryActor"
@@ -231,8 +260,8 @@ onBeforeMount(contextMenuActions.close);
           class="[&>svg]:size-4"
         />
         <div
-          v-if="inboxIcon"
-          v-tooltip.left="inbox?.name"
+          v-if="isAvailable && inboxIcon"
+          v-tooltip.left="inbox?.title || inbox?.name"
           class="flex items-center justify-center flex-shrink-0 rounded-full bg-n-alpha-2 size-4"
         >
           <Icon

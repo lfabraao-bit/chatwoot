@@ -5,13 +5,13 @@ import { useMapGetter, useStore } from 'dashboard/composables/store.js';
 import { useAccount } from 'dashboard/composables/useAccount';
 import { useCaptain } from 'dashboard/composables/useCaptain';
 import { usePaymentStatus } from 'dashboard/composables/usePaymentStatus';
-import { format } from 'date-fns';
 import sessionStorage from 'shared/helpers/sessionStorage';
 
 import BillingMeter from './components/BillingMeter.vue';
 import BillingCard from './components/BillingCard.vue';
 import BillingHeader from './components/BillingHeader.vue';
 import DetailItem from './components/DetailItem.vue';
+import LegalComplianceCard from './components/LegalComplianceCard.vue';
 import PurchaseCreditsModal from './components/PurchaseCreditsModal.vue';
 import BaseSettingsHeader from '../components/BaseSettingsHeader.vue';
 import SettingsLayout from '../SettingsLayout.vue';
@@ -19,6 +19,7 @@ import ButtonV4 from 'next/button/Button.vue';
 import Banner from 'next/banner/Banner.vue';
 import { getCurrencyConfig } from 'dashboard/constants/billing';
 import { useI18n } from 'vue-i18n';
+import { formatLocalized } from 'shared/helpers/localizedDate';
 
 const router = useRouter();
 const { currentAccount, isOnChatwootCloud } = useAccount();
@@ -82,14 +83,14 @@ const subscriptionRenewsOn = computed(() => {
   if (!customAttributes.value.subscription_ends_on) return '';
   const endDate = new Date(customAttributes.value.subscription_ends_on);
   // return date as 12 Jan, 2034
-  return format(endDate, 'dd MMM, yyyy');
+  return formatLocalized(endDate, 'dd MMM, yyyy');
 });
 
 // Set only while a cancellation is scheduled; the plan stays active until this date.
 const subscriptionCancelsOn = computed(() => {
   if (!customAttributes.value.subscription_cancels_on) return '';
   const cancelDate = new Date(customAttributes.value.subscription_cancels_on);
-  return format(cancelDate, 'dd MMM, yyyy');
+  return formatLocalized(cancelDate, 'dd MMM, yyyy');
 });
 
 /**
@@ -198,7 +199,7 @@ onMounted(handleBillingPageLogic);
       />
     </template>
     <template #body>
-      <section v-if="currencySelectionRequired" class="grid gap-4">
+      <section v-if="currencySelectionRequired" class="grid gap-3">
         <BillingCard
           :title="$t('BILLING_SETTINGS.CURRENCY.SELECT.TITLE')"
           :description="$t('BILLING_SETTINGS.CURRENCY.SELECT.DESCRIPTION')"
@@ -221,7 +222,7 @@ onMounted(handleBillingPageLogic);
           </template>
         </BillingCard>
       </section>
-      <section v-else class="grid gap-4">
+      <section v-else class="grid gap-3">
         <Banner
           v-if="isPastDue"
           color="ruby"
@@ -300,13 +301,13 @@ onMounted(handleBillingPageLogic);
               </ButtonV4>
             </div>
           </template>
-          <div v-if="captainLimits && responseLimits" class="px-5">
+          <div v-if="captainLimits && responseLimits" class="px-4">
             <BillingMeter
               :title="$t('BILLING_SETTINGS.CAPTAIN.RESPONSES')"
               v-bind="responseLimits"
             />
           </div>
-          <div v-if="captainLimits && documentLimits" class="px-5">
+          <div v-if="captainLimits && documentLimits" class="px-4">
             <BillingMeter
               :title="$t('BILLING_SETTINGS.CAPTAIN.DOCUMENTS')"
               v-bind="documentLimits"
@@ -325,8 +326,10 @@ onMounted(handleBillingPageLogic);
           </template>
         </BillingCard>
 
+        <LegalComplianceCard />
+
         <BillingHeader
-          class="px-1 mt-5"
+          class="px-1 mt-3"
           :title="$t('BILLING_SETTINGS.CHAT_WITH_US.TITLE')"
           :description="$t('BILLING_SETTINGS.CHAT_WITH_US.DESCRIPTION')"
         >

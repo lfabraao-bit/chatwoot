@@ -5,12 +5,15 @@
 # was enough to become the customer: the session lands on their contact, an agent bot's HTTP tools
 # get their contact_id and phone, and the human agent reads the visitor's messages under the
 # customer's name. Upstream closed the case where the existing contact carries an identifier
-# (chatwoot/chatwoot#14935); a contact that came in through an API inbox carries none.
+# (chatwoot/chatwoot#14935), then reopened it in v4.20.2 for anonymous widget visitors on inboxes
+# without mandatory HMAC (chatwoot/chatwoot#16689); a contact that came in through an API inbox
+# carries no identifier at all.
 #
 # Inside those requests a value that already belongs to another contact is therefore not used to
 # find or merge one. It stays on the visitor as an unverified claim in additional_attributes
 # (`claimed_email`, `claimed_phone_number`), which the contact panel shows so an agent can confirm
-# it or merge the contacts by hand.
+# it or merge the contacts by hand. Upstream's private note pointing at the matched contact went
+# away with #16689, so the claim on the panel is what the agent has.
 #
 # A phone number is held back as a claim even when nobody holds it yet. Saved on the contact it is
 # the visitor's verified phone to everything downstream: an agent bot's tools get it as
@@ -90,7 +93,9 @@ module UnprovenContactMergeGuard
       return if phone_number.blank? || phone_number == @contact.phone_number
 
       # A value that is not a phone number is left to upstream, which discards or rejects it.
-      hold_back_claim(:phone_number) if UnprovenContactMergeGuard.claimable_phone_number?(phone_number)
+      return unless UnprovenContactMergeGuard.claimable_phone_number?(phone_number)
+
+      hold_back_claim(:phone_number)
     end
 
     def someone_else?(existing_contact)

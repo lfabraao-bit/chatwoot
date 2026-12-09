@@ -81,6 +81,11 @@ module Events::Types
   INBOX_UPDATED = 'inbox.updated'
   INBOX_PROVIDER_CONNECTION_UPDATED = 'inbox.provider_connection_updated'
 
+  # help center article events
+  ARTICLE_CREATED = 'article.created'
+  ARTICLE_UPDATED = 'article.updated'
+  ARTICLE_DELETED = 'article.deleted'
+
   # notification events
   NOTIFICATION_CREATED = 'notification.created'
   NOTIFICATION_DELETED = 'notification.deleted'
@@ -92,6 +97,7 @@ module Events::Types
 
   # copilot events
   COPILOT_MESSAGE_CREATED = 'copilot.message.created'
+  COPILOT_MESSAGE_UPDATED = 'copilot.message.updated'
 
   # internal chat events
   INTERNAL_CHAT_MESSAGE_CREATED = 'internal_chat.message.created'

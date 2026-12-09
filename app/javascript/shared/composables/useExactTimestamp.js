@@ -1,23 +1,25 @@
 import { fromUnixTime } from 'date-fns';
 import { useLocale } from './useLocale';
+import { dateTimeFormat } from 'shared/helpers/localizedDate';
 
 // Cache formatters by locale since this runs in the render path.
 const formatters = new Map();
 
-const formatterFor = locale => {
-  if (!formatters.has(locale)) {
+const formatterFor = (locale, timeStyle) => {
+  const key = `${locale}/${timeStyle}`;
+  if (!formatters.has(key)) {
     formatters.set(
-      locale,
-      new Intl.DateTimeFormat(locale, {
+      key,
+      dateTimeFormat(locale, {
         dateStyle: 'medium',
-        timeStyle: 'short',
+        timeStyle,
         // `fa` and `th` would otherwise use the Solar Hijri and Buddhist
         // calendars, dating this differently to the relative time it annotates.
         calendar: 'gregory',
       })
     );
   }
-  return formatters.get(locale);
+  return formatters.get(key);
 };
 
 // Only used to pick out the localized zone label; `dateStyle`/`timeStyle`
@@ -25,10 +27,7 @@ const formatterFor = locale => {
 const zoneFormatterFor = locale => {
   const key = `${locale}/zone`;
   if (!formatters.has(key)) {
-    formatters.set(
-      key,
-      new Intl.DateTimeFormat(locale, { timeZoneName: 'short' })
-    );
+    formatters.set(key, dateTimeFormat(locale, { timeZoneName: 'short' }));
   }
   return formatters.get(key);
 };
@@ -42,6 +41,8 @@ const zoneFormatterFor = locale => {
  * @param {boolean} [options.showTimeZone=false] - Append the user's timezone
  *   label in parentheses, e.g. "(GMT+5:30)", for values whose zone would
  *   otherwise be ambiguous.
+ * @param {boolean} [options.showSeconds=false] - Include the seconds in the
+ *   time, e.g. "8:10:22 AM".
  * @returns {(time: number) => string} Formatter for a Unix timestamp; returns
  *   an empty string when there is no timestamp.
  *
@@ -49,14 +50,21 @@ const zoneFormatterFor = locale => {
  * const exactTimestamp = useExactTimestamp();
  * exactTimestamp(1770000000); // "Feb 2, 2026, 8:10 AM" / "2 févr. 2026, 08:10"
  */
-export function useExactTimestamp({ showTimeZone = false } = {}) {
+export function useExactTimestamp({
+  showTimeZone = false,
+  showSeconds = false,
+} = {}) {
   const { resolvedLocale } = useLocale();
+  // `medium` is the Intl time style that adds the seconds.
+  const timeStyle = showSeconds ? 'medium' : 'short';
 
   return time => {
     if (!time) return '';
 
     const date = fromUnixTime(time);
-    const formatted = formatterFor(resolvedLocale.value).format(date);
+    const formatted = formatterFor(resolvedLocale.value, timeStyle).format(
+      date
+    );
     if (!showTimeZone) return formatted;
 
     const zone = zoneFormatterFor(resolvedLocale.value)

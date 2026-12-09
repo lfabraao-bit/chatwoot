@@ -10,6 +10,7 @@
           "ZAPI_DESC": "Conectar mediante la API no oficial Z-API",
           "NATIVE": "WhatsApp (nativo)",
           "NATIVE_DESC": "Conectar mediante una API no oficial, vinculando como en WhatsApp Web, sin proveedor externo",
+          "NATIVE_CONNECTOR_NOT_RUNNING": "El conector de WhatsApp no está en ejecución en esta instalación, así que no se puede crear una bandeja nativa ahora. Quien administra el servidor puede ver el motivo en la página de salud del Super Admin.",
           "UAZAPI": "Uazapi",
           "UAZAPI_DESC": "Conectar mediante la API no oficial de Uazapi, en tu propia instancia"
         },
@@ -91,8 +92,16 @@
             "PROXY_URL": {
               "LABEL": "Proxy (opcional)",
               "PLACEHOLDER": "socks5://usuario:contraseña{'@'}host:puerto",
-              "DESCRIPTION": "El WhatsApp de esta bandeja sale por esta dirección. Déjalo vacío para conectar directamente. Las llamadas de WhatsApp no pasan por un proxy: guardar uno desactiva las llamadas de esta bandeja.",
+              "DESCRIPTION": "El WhatsApp de esta bandeja sale por esta dirección. Déjalo vacío para conectar directamente.",
               "ERROR": "Usa una dirección http, https o socks5 con host"
+            },
+            "HISTORY_MEDIA": {
+              "TITLE": "Archivos del historial importado",
+              "DESCRIPTION": "El historial importado llega sin sus archivos. Con esta opción activada, las imágenes, audios y documentos se descargan en segundo plano después de la importación, de los más nuevos a los más antiguos, mientras WhatsApp todavía los tenga. Los archivos más antiguos se pueden descargar desde la conversación.",
+              "FETCH_LABEL": "Descargar los archivos automáticamente",
+              "DAYS_LABEL": "Solo archivos de los últimos (días)",
+              "DAYS_ERROR": "Ingresa un número entero de días mayor que cero.",
+              "SAVE": "Guardar"
             }
           }
         },
@@ -256,14 +265,51 @@
         "SUCCESS_MESSAGE": "Continuidad de la conversación actualizada correctamente"
       }
     },
-    "WHATSAPP_CALLING": {
-      "ENABLE": {
-        "PAIRED_DESCRIPTION": "Permite que los agentes reciban y hagan llamadas de WhatsApp en esta bandeja, a través del teléfono vinculado a ella. Los clientes pueden llamar a este número directamente desde WhatsApp.",
-        "PROXY_BLOCKED": "Esta bandeja sale por un proxy, y las llamadas de WhatsApp no pasan por un proxy: la voz va directo del servidor a WhatsApp. Para activar las llamadas, quita el proxy en la pestaña {tab}.",
-        "CONNECTOR_WITHOUT_CALLS": "El conector de WhatsApp de esta instalación no lleva la voz de las llamadas. Para activar las llamadas, define WAC_CALLS_UDP_PORT (por ejemplo 40000) y publica ese puerto en UDP en el contenedor donde corre el conector (el worker de Sidekiq, en modo embebido). Detrás de NAT, define también WAC_CALLS_PUBLIC_IP con la IP pública del servidor."
+    "BUSINESS_HOURS": {
+      "RESTRICT_ASSIGNMENT": "Solo asignar conversaciones dentro del horario de atención",
+      "RESTRICT_ASSIGNMENT_HELP": "Fuera del horario indicado arriba, los agentes no pueden asignar conversaciones de esta bandeja, ni a sí mismos ni a otras personas, y la asignación automática no las reparte. Con la asignación V2, lo que llegó con la bandeja cerrada se reparte cuando abre. Los administradores pueden asignar en cualquier momento."
+    },
+    "TABS": {
+      "WHATSAPP_GROUPS": "Grupos"
+    },
+    "WHATSAPP_GROUPS": {
+      "TITLE": "Grupos de WhatsApp",
+      "DESCRIPTION": "Cada bandeja elige los grupos que muestra. Los mensajes de un grupo desactivado en todas las bandejas no se guardan.",
+      "AUTO_SHOW": {
+        "LABEL": "Mostrar grupos nuevos automáticamente",
+        "HELP": "Se aplica a los grupos que esta bandeja todavía no lista. Los que ya están en la lista no cambian.",
+        "ENABLED": "Los grupos nuevos aparecerán automáticamente en esta bandeja.",
+        "DISABLED": "Los grupos nuevos llegarán desactivados."
       },
-      "INBOUND_PHONE": {
-        "DESCRIPTION": "Permite que los clientes llamen a este número y que la llamada suene para los agentes aquí. Si está desactivado, Chatwoot no suena y la llamada sigue sonando solo en el teléfono vinculado. Los agentes aún pueden hacer llamadas salientes."
+      "LOADING": "Cargando grupos…",
+      "EMPTY": "Ningún grupo ha tenido actividad en este número todavía.",
+      "NO_MATCH": "Ningún grupo coincide con esta búsqueda o filtro.",
+      "SEARCH_PLACEHOLDER": "Buscar grupos por nombre",
+      "FILTER": {
+        "ALL": "Todos",
+        "SHOWN": "Activados"
+      },
+      "LOAD_ERROR": "No se pudieron cargar los grupos de esta bandeja.",
+      "SAVE_ERROR": "No se pudo guardar el cambio.",
+      "MEMBERS": "{count} participantes",
+      "LAST_ACTIVITY": "activo {time}",
+      "SHOW_LABEL": "Mostrar en Chatwoot",
+      "SHOW_ARIA": "Mostrar {groupName} en Chatwoot",
+      "SHOWN": "El grupo ahora aparece en esta bandeja.",
+      "HIDDEN": "El grupo ya no aparece en esta bandeja.",
+      "BLOCKED": "Grupo bloqueado, los mensajes no se guardan",
+      "LOAD_MORE": "Cargar más grupos",
+      "ALSO_IN": "también en {count} bandeja | también en {count} bandejas",
+      "ELSEWHERE": {
+        "TITLE": "{groupName} en otras bandejas",
+        "DESCRIPTION": "Activa o desactiva el grupo en cada bandeja. Es la misma conversación en todas.",
+        "NOT_VISIBLE": "{count} bandeja más a la que no tienes acceso | {count} bandejas más a las que no tienes acceso",
+        "DISABLE_ALL": "Desactivar en todas",
+        "DISABLED_ALL": "El grupo se desactivó en todas las bandejas.",
+        "CLOSE": "Cerrar",
+        "TOGGLE_ARIA": "Mostrar {groupName} en {inboxName}",
+        "SHOWN_IN": "El grupo ahora aparece en {inboxName}.",
+        "HIDDEN_IN": "El grupo ya no aparece en {inboxName}."
       }
     }
   }

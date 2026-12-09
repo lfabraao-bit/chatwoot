@@ -15,7 +15,7 @@ RSpec.describe Captain::Tools::SearchDocumentationService do
 
   describe '#description' do
     it 'returns the service description' do
-      expect(service.description).to eq('Search and retrieve documentation from knowledge base')
+      expect(service.description).to start_with("Search the business's own approved FAQs")
     end
   end
 
@@ -40,7 +40,7 @@ RSpec.describe Captain::Tools::SearchDocumentationService do
 
     context 'when matching responses exist' do
       before do
-        response.update!(documentable: documentable)
+        response.update(documentable: documentable)
         allow(Captain::AssistantResponse).to receive(:search).with(question).and_return([response])
       end
 

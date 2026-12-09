@@ -13,6 +13,37 @@ vi.mock('shared/helpers/mitt', () => ({
 import { emitter } from 'shared/helpers/mitt';
 
 describe('#mutations', () => {
+  it('preserves the latest public time across message events, conversation updates and page refreshes', () => {
+    const state = {
+      allConversations: [{ id: 1, messages: [], updated_at: 10 }],
+      selectedChatId: null,
+    };
+    const message = {
+      id: 9,
+      conversation_id: 1,
+      created_at: 20,
+      conversation: { last_message_at: 20.5 },
+    };
+    mutations[types.ADD_MESSAGE](state, message);
+    expect(state.allConversations[0].last_message_at).toBe(20.5);
+    mutations[types.ADD_MESSAGE](state, {
+      ...message,
+      id: 10,
+      private: true,
+      conversation: { last_message_at: 15 },
+    });
+    mutations[types.UPDATE_CONVERSATION](state, {
+      id: 1,
+      updated_at: 30,
+      last_message_at: null,
+    });
+    mutations[types.SET_ALL_CONVERSATION](state, [
+      { id: 1, last_message_at: 18 },
+    ]);
+    mutations[types.REPLACE_CONVERSATION_LIST](state, [{ id: 1 }]);
+    expect(state.allConversations[0].last_message_at).toBe(20.5);
+  });
+
   describe('#EMPTY_ALL_CONVERSATION', () => {
     it('empty conversations', () => {
       const state = { allConversations: [{ id: 1 }], selectedChatId: 1 };
@@ -572,6 +603,23 @@ describe('#mutations', () => {
 
       mutations[types.ADD_CONVERSATION_ATTACHMENTS](state, message);
       expect(state.attachments[1]).toEqual(message.attachments);
+    });
+
+    it('carries the sender and time of the message, like the attachments endpoint', () => {
+      const state = { allConversations: [{ id: 1 }], attachments: {} };
+      const sender = { id: 3, name: 'Bruno', type: 'contact' };
+      const message = {
+        conversation_id: 1,
+        status: 'sent',
+        created_at: 1_700_000_000,
+        sender,
+        attachments: [{ id: 1, message_id: 9 }],
+      };
+
+      mutations[types.ADD_CONVERSATION_ATTACHMENTS](state, message);
+      expect(state.attachments[1]).toEqual([
+        { id: 1, message_id: 9, created_at: 1_700_000_000, sender },
+      ]);
     });
 
     it('should not add duplicate attachments', () => {

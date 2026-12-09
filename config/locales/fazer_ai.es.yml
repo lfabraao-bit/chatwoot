@@ -6,12 +6,26 @@
 #
 # Adding a language means adding fazer_ai.<locale>.yml. Nothing else changes.
 es:
+  whatsapp_catalog:
+    price: '%{number} %{unit}'
+    separator: ','
+    delimiter: '.'
+    product_unreadable: Mensaje con un producto del catálogo. Míralo en WhatsApp.
+    order_title: Pedido %{id}
+    item_count:
+      one: 1 artículo
+      other: '%{count} artículos'
+    estimated_total: '%{total} (total estimado)'
   internal_chat:
     default_category_name: Canales
     default_channel_name: General
     messages:
       deleted: Este mensaje fue eliminado
   errors:
+    attachments:
+      video_note:
+        with_text: La videonota no lleva texto. Envía el texto en un mensaje aparte.
+        not_alone: La videonota va sola. Envía los demás archivos en mensajes aparte.
     articles:
       invalid_sort: Orden de artículos desconocido. Usa updated_at, created_at, title o views, con - delante para orden descendente.
     request:
@@ -28,10 +42,25 @@ es:
       scheduled_message:
         delay_out_of_range: El retraso debe estar entre 1 minuto y 999 días
         content_attachment_or_template_required: El mensaje programado debe tener contenido, un archivo adjunto o una plantilla
+      interactive_list:
+        params_invalid: La acción de lista interactiva necesita exactamente una lista
+        body_required: La lista interactiva necesita un texto de mensaje
+        body_too_long: El mensaje de la lista interactiva puede tener como máximo 1024 caracteres
+        button_text_required: La lista interactiva necesita un texto para el botón
+        button_text_too_long: El texto del botón de la lista interactiva puede tener como máximo 20 caracteres
+        button_text_format: "El texto del botón de la lista interactiva no puede tener emojis ni formato como *, _, ~ o `"
+        items_count: La lista interactiva necesita entre 1 y 10 opciones
+        items_invalid: Cada opción de la lista interactiva necesita un título
+        item_title_required: Cada opción de la lista interactiva necesita un título
+        item_title_too_long: El título de una opción de la lista interactiva puede tener como máximo 24 caracteres
+        item_description_too_long: La descripción de una opción de la lista interactiva puede tener como máximo 72 caracteres
+        item_titles_not_unique: Los títulos de las opciones de la lista interactiva deben ser distintos entre sí
     scheduled_messages:
       cannot_delete_processed: No se puede eliminar un mensaje programado que ya se envió o que falló
+      cancel_not_allowed: Solo su autor, un administrador o quien tenga acceso a la bandeja por la que sale puede eliminar este mensaje programado.
     conversations:
       already_assigned: "%{agent_name} ya está atendiendo esta conversación."
+      outside_working_hours: "Esta bandeja está fuera de su horario de atención, así que sus conversaciones no se pueden asignar ahora."
     conversation_pins:
       limit_reached: Puede fijar hasta %{limit} conversaciones.
       conversation_resolved: No se puede fijar una conversación resuelta.
@@ -41,12 +70,10 @@ es:
       messaging_window_closed: La ventana de respuesta de Meta para este contacto se cerró. Se reabre cuando el contacto envíe un mensaje nuevo.
       messaging_window_closed_for_automation: Meta solo acepta respuestas automáticas hasta 24 horas después del último mensaje del contacto. Toma la conversación para responder como agente.
     whatsapp:
-      calls:
-        group_not_supported: No se puede llamar a un grupo
-        proxy_unsupported: 'Las llamadas de WhatsApp no pasan por un proxy. Quita el proxy de esta bandeja para activar las llamadas.'
-        connector_without_calls: 'El conector de WhatsApp de esta instalación no lleva la voz de las llamadas: necesita WAC_CALLS_UDP_PORT definido y ese puerto publicado en UDP.'
-        provider_unsupported: 'Este proveedor de WhatsApp no hace llamadas.'
-        channel_voice_required: 'Las llamadas no están disponibles en el plan de esta cuenta.'
+      group_address_unknown: No se envió porque esta conversación no registra a qué grupo de WhatsApp pertenece.
+      group_provider_unsupported: No se envió porque la conexión de WhatsApp de esta bandeja no envía a grupos.
+      send_as_not_allowed: Esta bandeja no puede enviar en este grupo. Elija una bandeja cuyo número esté en el grupo y a la que tenga acceso.
+      send_as_no_longer_allowed: No se envió porque la bandeja elegida para enviar ya no puede responder en este grupo.
       group_announcement_only: Solo los administradores pueden enviar mensajes en este grupo
       group_description_cannot_be_removed: WhatsApp no permite eliminar la descripción de un grupo una vez definida. Reemplace el texto en lugar de borrarlo.
     inboxes:
@@ -99,6 +126,9 @@ es:
       internal_chat_mention: Le mencionaron en %{name}
       internal_chat_new_message: Mensaje nuevo de %{name}
   conversations:
+    groups:
+      moved_to_owner: "Este grupo ahora se atiende en la bandeja %{inbox_name}, conversación #%{conversation_id}. Esta conversación se cerró para que el grupo tenga un solo hilo."
+      owner_changed: "Este grupo ahora se atiende en otra bandeja, donde el próximo mensaje abre una nueva conversación. Esta conversación se cerró y conserva el historial."
     activity:
       group_participants:
         add:
@@ -150,6 +180,7 @@ es:
       no_identifier: El contacto no tiene un identificador de grupo
       no_supported_inbox: No se encontró ninguna bandeja de entrada con soporte de sincronización de grupos para este contacto
       metadata_unavailable: No se pudieron obtener los metadatos del grupo desde el proveedor
+      not_shown_here: Este grupo no se muestra en esta bandeja de entrada, por eso no se sincroniza desde ella.
   recurring_scheduled_messages:
     description:
       daily:
@@ -186,3 +217,61 @@ es:
       handled_count: Conversaciones atendidas
       avg_customer_waiting_time: Tiempo promedio de espera del cliente
       resolution_count: Recuento de resoluciones
+  super_admin:
+    instance_status:
+      whatsapp_connector:
+        label: 'Conector de WhatsApp (nativo)'
+        running: 'en ejecución'
+        not_running: 'detenido'
+        unreachable: 'no se pudo leer: %{error}'
+        instance: 'Conector de WhatsApp %{id}'
+        start_error: 'Error al iniciar el conector de WhatsApp (%{instance})'
+    accounts:
+      agent_restrictions: 'Restricciones de agente'
+      agent_restrictions_hint: 'Se guardan junto con el formulario de arriba.'
+    settings:
+      pages:
+        branding: 'Marca'
+        branding_description: 'El nombre, los logos y los enlaces que muestra esta instalación. Guardados aquí, tienen prioridad sobre las variables de marca del entorno.'
+    app_configs:
+      branding:
+        invalid_color: 'El color de la marca debe ser un color hexadecimal, como #1f93ff.'
+      general:
+        invalid_message_search_min_query_length: 'La longitud mínima del término en la búsqueda de mensajes debe ser un número entero, 0 o mayor.'
+      fields:
+        INSTALLATION_NAME:
+          title: 'Nombre de la instalación'
+          description: 'El nombre que se muestra en el panel, en el título de la página y en los correos.'
+        LOGO_THUMBNAIL:
+          title: 'Miniatura del logo'
+          description: 'La imagen cuadrada que se usa como favicon (512 × 512 px).'
+        LOGO:
+          title: 'Logo'
+          description: 'El logo del panel y de la pantalla de inicio de sesión.'
+        LOGO_DARK:
+          title: 'Logo para el modo oscuro'
+          description: 'El logo del panel y de la pantalla de inicio de sesión en modo oscuro.'
+        LOGO_EMAIL:
+          title: 'Logo de los correos'
+          description: 'El logo en la parte superior de los correos enviados. Solo PNG, JPG o GIF: los clientes de correo no muestran SVG. Si queda vacío, se usa el logo de arriba cuando está en uno de esos formatos.'
+        BRAND_NAME:
+          title: 'Nombre de la marca'
+          description: 'El nombre que se usa en los correos y en el widget.'
+        BRAND_URL:
+          title: 'URL de la marca'
+          description: 'A dónde apunta la línea "Powered by" de los correos.'
+        WIDGET_BRAND_URL:
+          title: 'URL de la marca en el widget'
+          description: 'A dónde apunta la línea "Powered by" del widget.'
+        BRAND_COLOR:
+          title: 'Color de la marca'
+          description: 'Color hexadecimal que se usa en los correos y en el tema de la app, como #1f93ff.'
+        TERMS_URL:
+          title: 'URL de los términos de servicio'
+          description: 'Aparece en la pantalla de registro.'
+        PRIVACY_URL:
+          title: 'URL de la política de privacidad'
+          description: 'Aparece en la app.'
+        DISPLAY_MANIFEST:
+          title: 'Metadatos de Chatwoot'
+          description: 'Muestra los favicons predeterminados de Chatwoot y los avisos de actualización.'

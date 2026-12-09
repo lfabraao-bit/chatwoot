@@ -10,11 +10,13 @@ class ActionCableBroadcastJob < ApplicationJob
     CONVERSATION_STATUS_CHANGED
   ].freeze
 
-  def perform(members, event_name, data)
-    return if members.blank?
+  # widget_members are contact sessions. They get widget_data, or the widget payload of a refreshed conversation.
+  def perform(members, event_name, data, widget_members: [], widget_data: nil)
+    return if members.blank? && widget_members.blank?
 
-    broadcast_data = prepare_broadcast_data(event_name, data)
-    broadcast_to_members(members, event_name, broadcast_data)
+    conversation = latest_conversation(event_name, data)
+    broadcast_to_members(members, event_name, conversation ? refreshed_data(conversation, event_name, data) : data)
+    broadcast_to_members(widget_members, event_name, conversation ? refreshed_widget_data(conversation, data) : widget_data)
   end
 
   private
@@ -22,11 +24,13 @@ class ActionCableBroadcastJob < ApplicationJob
   # Ensures that only the latest available data is sent to prevent UI issues
   # caused by out-of-order events during high-traffic periods. This prevents
   # the conversation job from processing outdated data.
-  def prepare_broadcast_data(event_name, data)
-    return data unless CONVERSATION_UPDATE_EVENTS.include?(event_name)
+  def latest_conversation(event_name, data)
+    return unless CONVERSATION_UPDATE_EVENTS.include?(event_name)
 
-    account = Account.find(data[:account_id])
-    conversation = account.conversations.find_by!(display_id: data[:id])
+    Account.find(data[:account_id]).conversations.find_by!(display_id: data[:id])
+  end
+
+  def refreshed_data(conversation, event_name, data)
     broadcast_data = conversation.push_event_data.merge(account_id: data[:account_id])
     # Refresh the values, preserve the shape. Contact-bound broadcasts arrive
     # here already narrowed to the contact allowlist (ActionCableListener
@@ -54,13 +58,22 @@ class ActionCableBroadcastJob < ApplicationJob
     broadcast_data
   end
 
+  def refreshed_widget_data(conversation, data)
+    conversation.widget_push_event_data.merge(account_id: data[:account_id])
+  end
+
+  # A WhatsApp group's conversation names to each member only the inboxes that member sees
+  # (Conversations::AudienceNarrowing, #1064).
   def broadcast_to_members(members, event_name, broadcast_data)
+    if Conversations::AudienceNarrowing.carries_audience?(broadcast_data)
+      audience = Conversations::AudienceNarrowing.new(account_id: broadcast_data[:account_id] || broadcast_data['account_id'], tokens: members)
+    end
     members.each do |member|
       ActionCable.server.broadcast(
         member,
         {
           event: event_name,
-          data: broadcast_data
+          data: audience ? audience.data_for(member, broadcast_data) : broadcast_data
         }
       )
     end

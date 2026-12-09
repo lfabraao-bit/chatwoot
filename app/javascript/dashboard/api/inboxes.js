@@ -40,6 +40,13 @@ class Inboxes extends CacheEnabledApiClient {
     }
   }
 
+  // The connection state of every session inbox, without the rest of the inbox payload.
+  // A connection change does not move the inbox cache key, so this is how a dashboard that
+  // may have missed the cable event reads the current state.
+  getProviderConnections() {
+    return axios.get(`${this.url}/provider_connections`);
+  }
+
   // Whether WhatsApp knows this phone, asked through the inbox's paired session.
   // Answers `{ jid, exists }`. Advisory: the server gives up early rather than hold the
   // request, since the caller only shows a hint.
@@ -165,6 +172,14 @@ class Inboxes extends CacheEnabledApiClient {
     return axios.post(`${this.url}/${inboxId}/enable_whatsapp_calling`);
   }
 
+  getWhatsappCallHours(inboxId) {
+    return axios.get(`${this.url}/${inboxId}/whatsapp_call_hours`);
+  }
+
+  applyWhatsappCallHours(inboxId) {
+    return axios.patch(`${this.url}/${inboxId}/whatsapp_call_hours`);
+  }
+
   disableWhatsappCalling(inboxId) {
     return axios.post(`${this.url}/${inboxId}/disable_whatsapp_calling`);
   }
@@ -175,10 +190,45 @@ class Inboxes extends CacheEnabledApiClient {
     });
   }
 
+  setWhatsappCallbackPermission(inboxId, enabled) {
+    return axios.post(
+      `${this.url}/${inboxId}/set_whatsapp_callback_permission`,
+      { enabled }
+    );
+  }
+
   setCallRecording(inboxId, { recordingEnabled, transcriptionEnabled }) {
     return axios.post(`${this.url}/${inboxId}/set_call_recording`, {
       recording_enabled: recordingEnabled,
       transcription_enabled: transcriptionEnabled,
+    });
+  }
+
+  setCallRouting(
+    inboxId,
+    {
+      ringStrategy,
+      ringStepSeconds,
+      assigneeRingsFirst,
+      callCooldownSeconds,
+      businessHoursCallsEnabled,
+    }
+  ) {
+    return axios.patch(`${this.url}/${inboxId}/call_routing`, {
+      ring_strategy: ringStrategy,
+      ring_step_seconds: ringStepSeconds,
+      assignee_rings_first: assigneeRingsFirst,
+      call_cooldown_seconds: callCooldownSeconds,
+      business_hours_calls_enabled: businessHoursCallsEnabled,
+    });
+  }
+
+  // kind: 'greeting' | 'unanswered'; only 'unanswered' carries a ring time
+  setCallAnnouncement(inboxId, kind, { enabled, message, timeoutSeconds }) {
+    return axios.patch(`${this.url}/${inboxId}/call_announcements/${kind}`, {
+      enabled,
+      message,
+      timeout_seconds: timeoutSeconds,
     });
   }
 }

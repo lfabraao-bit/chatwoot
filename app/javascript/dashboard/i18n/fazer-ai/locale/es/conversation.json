@@ -1,7 +1,7 @@
 {
   "CONVERSATION": {
     "ANNOUNCEMENT_MODE_BANNER": "Solo los administradores pueden enviar mensajes en este grupo",
-    "GROUP_LEFT_BANNER": "Ya no forma parte de este grupo y no puede enviar mensajes en él",
+    "GROUP_NO_NUMBER_BANNER": "Ninguna de sus bandejas puede enviar en este grupo.",
     "GROUPS_DISABLED_BANNER": "Los mensajes de grupo están desactivados. Active la compatibilidad completa con grupos (gratis) para ver y enviar mensajes.",
     "GROUPS_DISABLED_BANNER_NON_ADMIN": "Los mensajes de grupo están desactivados. Contacte a su administrador para activar la compatibilidad completa con grupos.",
     "GROUPS_DISABLED_CTA": "Vea cómo activarla (gratis)",
@@ -11,8 +11,9 @@
       "SIGNATURE_LABEL_BOTTOM": "↑ Firma",
       "SIGNATURE_LABEL_BOTTOM_TOOLTIP": "La firma se enviará al final del mensaje",
       "ANNOUNCEMENT_MODE_RESTRICTED": "Solo los administradores pueden enviar mensajes en este grupo",
-      "GROUP_LEFT_RESTRICTED": "Ya no forma parte de este grupo y no puede enviar mensajes en él",
-      "GROUPS_DISABLED_RESTRICTED": "Los mensajes de grupo están desactivados: actívelos gratis"
+      "GROUP_NO_NUMBER_RESTRICTED": "Ninguna de sus bandejas puede enviar en este grupo.",
+      "GROUPS_DISABLED_RESTRICTED": "Los mensajes de grupo están desactivados: actívelos gratis",
+      "GROUP_DISABLED_RESTRICTED": "Grupo desactivado. Actívalo en una bandeja para responder."
     },
     "REPLYBOX": {
       "SCHEDULE_SEND": "Programar envío",
@@ -23,7 +24,11 @@
       "TITLE": "La conversación ya está asignada",
       "DESCRIPTION": "{agentName} ya está atendiendo esta conversación. Pídale que la libere o pida a un administrador que la reasigne.",
       "DESCRIPTION_UNKNOWN_AGENT": "Otro agente ya está atendiendo esta conversación. Pídale que la libere o pida a un administrador que la reasigne.",
-      "CONFIRM": "Entendido"
+      "CONFIRM": "Entendido",
+      "OUTSIDE_WORKING_HOURS": {
+        "TITLE": "Bandeja fuera del horario de atención",
+        "DESCRIPTION": "Las conversaciones de esta bandeja solo se pueden asignar dentro de su horario de atención. Inténtelo de nuevo cuando abra, o pida a un administrador."
+      }
     },
     "CHANGE_TEAM_FAILED": "No se pudo cambiar el equipo",
     "MESSAGE_DELETED_BY_CONTACT": "Eliminado por el contacto",
@@ -107,10 +112,39 @@
         }
       }
     },
-    "HEADER": {
-      "WHATSAPP_CALL_GROUP_UNSUPPORTED": "No se puede llamar a un grupo por WhatsApp"
+    "WHATSAPP_NUMBER_MISSING_BANNER": "Este número no tenía WhatsApp cuando se verificó el {date}. Los mensajes enviados a él no se entregan.",
+    "HISTORY_MEDIA": {
+      "PENDING": "Este archivo del historial importado todavía no se descargó.",
+      "DOWNLOAD": "Descargar archivo",
+      "REQUESTED": "Descarga solicitada. El archivo aparecerá aquí cuando llegue.",
+      "ERROR": "No se pudo solicitar la descarga. Inténtalo de nuevo.",
+      "UNAVAILABLE": "Este archivo ya no está disponible en WhatsApp.",
+      "DOWNLOAD_ALL": "Descargar archivos del historial",
+      "DOWNLOAD_ALL_REQUESTED": "Descargando los archivos del historial de esta conversación. Aparecerán a medida que lleguen.",
+      "DOWNLOAD_ALL_ERROR": "No se pudieron solicitar los archivos del historial. Inténtalo de nuevo."
     },
-    "WHATSAPP_NUMBER_MISSING_BANNER": "Este número no tenía WhatsApp cuando se verificó el {date}. Los mensajes enviados a él no se entregan."
+    "CATALOG": {
+      "PRODUCT_LABEL": "Producto del catálogo",
+      "PRODUCT_UNREADABLE": "Mensaje con un producto del catálogo. Míralo en WhatsApp.",
+      "VIEW": "Ver",
+      "ORDER_LABEL": "Pedido",
+      "ITEM_COUNT": "{count} artículo | {count} artículos",
+      "ESTIMATED_TOTAL": "{total} (total estimado)",
+      "VIEW_ORDER": "Ver pedido",
+      "HIDE_ORDER": "Ocultar artículos",
+      "QUANTITY": "Cantidad: {quantity}",
+      "QUANTITY_PRICE": "Cantidad: {quantity} · {price}"
+    },
+    "RICH": {
+      "VIEW_OPTIONS": "Ver opciones"
+    },
+    "GROUP_SEND_AS": {
+      "LABEL": "Enviar como",
+      "DISCONNECTED": "{inboxName} (desconectada)",
+      "SENT_VIA": "Enviado por {inboxName}"
+    },
+    "GROUP_DISABLED_BANNER": "Grupo desactivado en todas las bandejas. Sus mensajes nuevos no se guardan.",
+    "SHOWN_INBOXES": "{count} bandejas de entrada"
   },
   "CONVERSATION_SIDEBAR": {
     "ACCORDION": {

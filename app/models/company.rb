@@ -29,7 +29,7 @@ class Company < ApplicationRecord
   validates :name, presence: true, length: { maximum: Limits::COMPANY_NAME_LENGTH_LIMIT }
   validates :domain, allow_blank: true, format: {
     with: /\A[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+\z/,
-    message: I18n.t('errors.companies.domain.invalid')
+    message: ->(*) { I18n.t('errors.companies.domain.invalid') }
   }
   validates :domain, uniqueness: { scope: :account_id }, if: -> { domain.present? }
   validates :description, length: { maximum: Limits::COMPANY_DESCRIPTION_LENGTH_LIMIT }
@@ -38,6 +38,7 @@ class Company < ApplicationRecord
   belongs_to :account
   has_many :contacts, dependent: :nullify
   before_validation :prepare_jsonb_attributes
+  before_validation :normalize_domain, if: :will_save_change_to_domain?
   after_create_commit :fetch_favicon, if: -> { domain.present? }
   after_update_commit :enqueue_contact_company_name_sync, if: :saved_change_to_name?
 
@@ -68,6 +69,10 @@ class Company < ApplicationRecord
   end
 
   private
+
+  def normalize_domain
+    self.domain = domain&.downcase
+  end
 
   def prepare_jsonb_attributes
     self.additional_attributes = {} unless additional_attributes.is_a?(Hash)

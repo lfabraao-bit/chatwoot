@@ -102,15 +102,15 @@ class InboxPolicy < ApplicationPolicy
     @account_user.administrator?
   end
 
-  def whatsapp_calling_status?
-    @account_user.administrator?
-  end
-
   def set_inbound_calls?
     @account_user.administrator?
   end
 
   def set_call_recording?
+    @account_user.administrator?
+  end
+
+  def set_whatsapp_callback_permission?
     @account_user.administrator?
   end
 end

@@ -108,6 +108,25 @@ RSpec.describe AutomationRules::ActionService do
       end
     end
 
+    describe '#perform with send_interactive_list action' do
+      let(:list_params) { { 'body' => 'Escolha:', 'button_text' => 'Opções', 'items' => [{ 'title' => 'Falar com vendas' }] } }
+
+      before { rule.update!(actions: [{ action_name: 'send_interactive_list', action_params: [list_params] }]) }
+
+      it 'sends the menu configured on the rule' do
+        expect { described_class.new(rule, account, conversation).perform }.to change(conversation.messages, :count).by(1)
+
+        expect(conversation.messages.last.content).to eq("Escolha:\n\n1. Falar com vendas")
+      end
+
+      it 'does not send the menu on a tweet' do
+        twitter_inbox = create(:inbox, channel: create(:channel_twitter_profile, account: account))
+        tweet = create(:conversation, inbox: twitter_inbox, additional_attributes: { type: 'tweet' })
+
+        expect { described_class.new(rule, account, tweet).perform }.not_to change(Message, :count)
+      end
+    end
+
     describe '#perform with send_email_to_team action' do
       let!(:team) { create(:team, account: account) }
 
@@ -141,6 +160,48 @@ RSpec.describe AutomationRules::ActionService do
         described_class.new(rule, account, conversation).perform
 
         expect(actor).to eq(rule)
+      end
+    end
+
+    describe 'team ownership for stored email actions' do
+      let(:foreign_team) { create(:team) }
+
+      # The fork sends this mail through `.with(account:)`, so the expectations sit on that mailer.
+      let(:mailer) { TeamNotifications::AutomationNotificationMailer.with(account: account) }
+
+      before do
+        allow(account).to receive(:within_email_rate_limit?).and_return(true)
+        allow(TeamNotifications::AutomationNotificationMailer).to receive(:with).with(account: account).and_return(mailer)
+      end
+
+      it 'does not email another account team from an existing rule' do
+        rule.update!(actions: [{ action_name: 'send_email_to_team', action_params: [{ team_ids: [foreign_team.id], message: 'Hello' }] }])
+        expect(mailer).not_to receive(:conversation_creation)
+        expect(account).not_to receive(:increment_email_sent_count)
+
+        described_class.new(rule.reload, account, conversation).perform
+      end
+
+      it 'only emails own teams when stored ids span accounts' do
+        own_team = create(:team, account: account)
+        rule.update!(actions: [{ action_name: 'send_email_to_team',
+                                 action_params: [{ team_ids: [own_team.id, foreign_team.id], message: 'Hello' }] }])
+        delivery = instance_double(ActionMailer::MessageDelivery, deliver_now: true)
+        expect(mailer).to receive(:conversation_creation)
+          .with(conversation, own_team, 'Hello').once.and_return(delivery)
+        expect(account).to receive(:increment_email_sent_count).once
+
+        described_class.new(rule.reload, account, conversation).perform
+      end
+
+      it 'stops before emailing when the account limit is exhausted' do
+        own_team = create(:team, account: account)
+        rule.update!(actions: [{ action_name: 'send_email_to_team', action_params: [{ team_ids: [own_team.id], message: 'Hello' }] }])
+        allow(account).to receive(:within_email_rate_limit?).and_return(false)
+        expect(mailer).not_to receive(:conversation_creation)
+        expect(account).not_to receive(:increment_email_sent_count)
+
+        described_class.new(rule.reload, account, conversation).perform
       end
     end
 

@@ -12,7 +12,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { LocalStorage } from 'shared/helpers/localStorage';
 import { ACCOUNT_EVENTS } from 'dashboard/helper/AnalyticsHelper/events';
 import { LOCAL_STORAGE_KEYS } from 'dashboard/constants/localStorage';
-import { getInboxIconByType } from 'dashboard/helper/inbox';
+import { getInboxIconByType, INBOX_TYPES } from 'dashboard/helper/inbox';
 import {
   canDeleteMessages,
   getUserRole,
@@ -36,6 +36,7 @@ import ImageBubble from './bubbles/Image.vue';
 import FileBubble from './bubbles/File.vue';
 import AudioBubble from './bubbles/Audio.vue';
 import VideoBubble from './bubbles/Video.vue';
+import VideoNoteBubble from './bubbles/VideoNote.vue';
 import EmbedBubble from './bubbles/Embed.vue';
 import FallbackBubble from './bubbles/Fallback.vue';
 import InstagramStoryBubble from './bubbles/InstagramStory.vue';
@@ -143,12 +144,22 @@ const props = defineProps({
   currentUserId: { type: Number, required: true }, // eslint-disable-line vue/no-unused-properties
   groupWithNext: { type: Boolean, default: false },
   groupWithPrevious: { type: Boolean, default: false },
-  inboxId: { type: Number, default: null }, // eslint-disable-line vue/no-unused-properties
+  inboxId: { type: Number, default: null },
+  // The other number of the account a group message went out through, sent from Chatwoot
+  // (Whatsapp::Groups::SendAs) or typed on that number's phone.
+  sentViaInboxId: { type: Number, default: null },
+  // The server names it: an agent's inbox list holds only their own inboxes.
+  sentViaInboxName: { type: String, default: null },
   inboxSupportsReplyTo: { type: Object, default: () => ({}) },
   inboxSupportsEdit: { type: Boolean, default: false },
   inReplyTo: { type: Object, default: null }, // eslint-disable-line vue/no-unused-properties
   isEmailInbox: { type: Boolean, default: false },
   isGroupConversation: { type: Boolean, default: false },
+  // The account's numbers the group thread names, in the order their colors follow (MessageList).
+  groupNumberIds: { type: Array, default: () => [] },
+  // The number picked in "Send as" for a reply still on its way (the optimistic message the
+  // composer adds before the server answers with sentViaInboxId).
+  sendAsInboxId: { type: Number, default: null },
   private: { type: Boolean, default: false },
   sender: { type: Object, default: null },
   senderId: { type: Number, default: null },
@@ -212,6 +223,62 @@ const isCaptainMessage = computed(() => {
   return senderType === SENDER_TYPES.CAPTAIN_ASSISTANT;
 });
 
+// Colors for group sender names, matching AVATAR_COLORS from the Avatar component
+const SENDER_NAME_COLORS = {
+  light: ['#C2298A', '#99543A', '#60646C', '#008573', '#4747C2', '#3A5BC7'],
+  dark: ['#FF8DCC', '#FFA366', '#ADB1B8', '#0BD8B6', '#A19EFF', '#9EB1FF'],
+};
+
+// The look of each of the account's numbers in a group header: a tinted chip with dark text, which
+// keeps a readable contrast on the outgoing bubble in light and dark mode. Blue is left out, it
+// would melt into the outgoing bubble.
+const GROUP_NUMBER_CLASSES = [
+  'bg-n-teal-4 text-n-teal-12',
+  'bg-n-ruby-4 text-n-ruby-12',
+  'bg-n-amber-4 text-n-amber-12',
+  'bg-n-iris-4 text-n-iris-12',
+  'bg-n-violet-4 text-n-violet-12',
+];
+
+// In a WhatsApp group every message one of the account's numbers sent, from Chatwoot or typed on
+// the phone, is the company's: it sits on the right like any outgoing message, whatever number
+// "Send as" points at, and its bubble names the number it went out through (and the agent, when
+// an agent sent it). Each number keeps one color in the group, in the order of the inboxes the
+// group is seen through, so two numbers read apart at a glance. Null for any other message.
+const groupOrigin = computed(() => {
+  if (!props.isGroupConversation || props.private) return null;
+  const sentByAccount = [MESSAGE_TYPES.OUTGOING, MESSAGE_TYPES.TEMPLATE];
+  if (!sentByAccount.includes(props.messageType)) return null;
+  const inboxId = props.sentViaInboxId ?? props.sendAsInboxId;
+  if (!inboxId) return null;
+
+  // A number deleted since keeps its id on the message but no name: the header still shows the
+  // agent and the number's color.
+  const viaInbox = inboxGetter.value(inboxId);
+  const inboxName = viaInbox?.name || props.sentViaInboxName || '';
+
+  // MessageList camelizes the payload, so the display name arrives as availableName.
+  const sender = props.sender || {};
+  const agentName =
+    sender.availableName || sender.available_name || sender.name || '';
+  const position = props.groupNumberIds.indexOf(inboxId);
+  const index =
+    (position >= 0 ? position : inboxId) % GROUP_NUMBER_CLASSES.length;
+
+  return {
+    inboxId,
+    inboxName,
+    agentName,
+    // A number the agent has no access to is not in the inbox list, but a group is always WhatsApp.
+    inboxIcon: getInboxIconByType(
+      viaInbox?.channel_type || INBOX_TYPES.WHATSAPP,
+      null,
+      'line'
+    ),
+    colorClass: GROUP_NUMBER_CLASSES[index],
+  };
+});
+
 /**
  * Computes the message variant based on props
  * @type {import('vue').ComputedRef<'user'|'agent'|'activity'|'private'|'bot'|'template'>}
@@ -237,6 +304,10 @@ const variant = computed(() => {
   if (props.contentAttributes?.externalEcho) {
     return MESSAGE_VARIANTS.AGENT;
   }
+
+  // What one of the account's numbers sent in a group with no sender is a message typed on the
+  // phone (Baileys stores it sender-less, with no echo flag), the company's like any other.
+  if (groupOrigin.value && !props.sender) return MESSAGE_VARIANTS.AGENT;
 
   const isBot =
     props.sender?.type === SENDER_TYPES.AGENT_BOT ||
@@ -423,7 +494,9 @@ const componentToRender = computed(() => {
       if (fileType === ATTACHMENT_TYPES.IMAGE) return ImageBubble;
       if (fileType === ATTACHMENT_TYPES.FILE) return FileBubble;
       if (fileType === ATTACHMENT_TYPES.AUDIO) return AudioBubble;
-      if (fileType === ATTACHMENT_TYPES.VIDEO) return VideoBubble;
+      if (fileType === ATTACHMENT_TYPES.VIDEO) {
+        return props.attachments[0].isVideoNote ? VideoNoteBubble : VideoBubble;
+      }
       if (fileType === ATTACHMENT_TYPES.IG_REEL) return VideoBubble;
       if (fileType === ATTACHMENT_TYPES.EMBED) return EmbedBubble;
       if (fileType === ATTACHMENT_TYPES.LOCATION) return LocationBubble;
@@ -469,6 +542,7 @@ const payloadForContextMenu = computed(() => {
     content_attributes: props.contentAttributes,
     content: displayedContent.value,
     conversation_id: props.conversationId,
+    sent_via_inbox_id: props.sentViaInboxId,
   };
 });
 
@@ -698,12 +772,6 @@ const avatarTooltip = computed(() => {
   return `${t('CONVERSATION.SENT_BY')} ${avatarInfo.value.name}`;
 });
 
-// Colors for group sender names, matching AVATAR_COLORS from Avatar component
-const SENDER_NAME_COLORS = {
-  light: ['#C2298A', '#99543A', '#60646C', '#008573', '#4747C2', '#3A5BC7'],
-  dark: ['#FF8DCC', '#FFA366', '#ADB1B8', '#0BD8B6', '#A19EFF', '#9EB1FF'],
-};
-
 const showGroupSenderName = computed(() => {
   return (
     props.isGroupConversation &&
@@ -779,6 +847,7 @@ provideMessageContext({
   orientation,
   isBotOrAgentMessage,
   shouldGroupWithNext,
+  groupOrigin,
 });
 </script>
 

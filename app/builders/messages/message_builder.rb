@@ -17,6 +17,7 @@ class Messages::MessageBuilder
     @attachments = params[:attachments]
     @is_recorded_audio = params[:is_recorded_audio]
     @is_voice_message = ActiveModel::Type::Boolean.new.cast(params[:is_voice_message])
+    @is_video_note = ActiveModel::Type::Boolean.new.cast(params[:is_video_note])
     @transcode_audio = params[:transcode_audio]
     @attachments_metadata = normalize_attachments_metadata(params[:attachments_metadata])
     @automation_rule = content_attributes&.dig(:automation_rule_id)
@@ -48,12 +49,17 @@ class Messages::MessageBuilder
   def content_attributes
     params = convert_to_hash(@params)
     content_attributes = params.fetch(:content_attributes, {})
+    content_attributes = safe_parse_json(content_attributes) if content_attributes.is_a?(String)
+    return {} unless content_attributes.is_a?(Hash)
 
-    return safe_parse_json(content_attributes) if content_attributes.is_a?(String)
-    return content_attributes if content_attributes.is_a?(Hash)
-
-    {}
+    content_attributes.with_indifferent_access.except(*SERVER_CONTENT_ATTRIBUTES)
   end
+
+  # Written by the WhatsApp session layer on the messages of an imported history, and read
+  # as proof that a file is waiting to be downloaded from the provider. A client that could
+  # set them would have the provider download a URL of its choosing with the connector's
+  # token (Whatsapp::Session::HistoryMedia).
+  SERVER_CONTENT_ATTRIBUTES = %w[history_media pending_media pending_chat imported history_archive media_unavailable].freeze
 
   def process_attachments
     (Array(@attachments) + forwarded_attachments).each do |uploaded_attachment|
@@ -70,6 +76,9 @@ class Messages::MessageBuilder
       attachment.meta = metadata if metadata.present?
       attachment.file_type = attachment_file_type(uploaded_attachment)
       tag_voice_message(attachment)
+      tag_video_note(attachment)
+      next if signed_blob_outside_account?(uploaded_attachment)
+
       transcode_attachment(attachment, file_like_source(uploaded_attachment)) if should_transcode?(attachment)
     end
   end
@@ -89,6 +98,16 @@ class Messages::MessageBuilder
     return @blobs_by_signed_id[signed_id] if @blobs_by_signed_id.key?(signed_id)
 
     @blobs_by_signed_id[signed_id] = ActiveStorage::Blob.find_signed(signed_id)
+  end
+
+  # Transcoding reads the blob and attaches the converted copy as a new upload, which would carry a
+  # blob from another account past Attachment#file_blob_within_account. Left untouched, the signed
+  # ID stays the attachable and that validation refuses the message.
+  def signed_blob_outside_account?(uploaded_attachment)
+    return false unless uploaded_attachment.is_a?(String)
+
+    blob = blob_for(uploaded_attachment)
+    blob.present? && !AccountBlobFinder.new(@account).accessible?(blob)
   end
 
   # The name the caller used when they picked the file, whichever of the three shapes they sent.
@@ -130,6 +149,40 @@ class Messages::MessageBuilder
     attachment.meta = (attachment.meta || {}).merge('is_voice_message' => true)
   end
 
+  # The same rule as the voice flag, for the note WhatsApp plays in a circle: the message-level
+  # flag reaches a video whose own entry says nothing about it, and the entry wins when it does.
+  # Only where a note can actually go out as one. Anywhere else the dashboard would draw a circle
+  # for a video the recipient gets as a rectangle, so a per-file entry is dropped there too.
+  def tag_video_note(attachment)
+    return drop_video_note(attachment) unless video_note_destination?
+    return unless @is_video_note && attachment.file_type == 'video'
+    return if attachment.meta.to_h.key?('is_video_note')
+
+    attachment.meta = (attachment.meta || {}).merge('is_video_note' => true)
+  end
+
+  def drop_video_note(attachment)
+    attachment.meta = attachment.meta.except('is_video_note') if attachment.meta.to_h.key?('is_video_note')
+  end
+
+  # Where a note keeps its mark: a WhatsApp contact reached through the native connector, an API
+  # inbox, which sends nothing itself, and any message that arrived or already went out. Not a
+  # private note, which never leaves, and not the other providers and channels, which would deliver
+  # the same request as an ordinary video (Uazapi and Baileys are #1017).
+  def video_note_destination?
+    return false if @private
+    # Arrived, or already went out elsewhere and is only being recorded: either way it is a note
+    # somebody recorded, and nothing here will send it.
+    return true if @message_type == 'incoming' || @params[:source_id].present?
+
+    # A WhatsApp group's conversation is kept in the system inbox, an API channel that sends
+    # nothing: the number the message names is what sends it.
+    channel = Whatsapp::Groups::SendAs.group_thread?(@conversation) ? send_as_channel : @conversation.inbox.channel
+    return true if channel.is_a?(Channel::Api)
+
+    channel.is_a?(Channel::Whatsapp) && channel.provider == 'native'
+  end
+
   def process_metadata(attachment)
     meta = {}
     meta.merge!(recorded_audio_metadata(attachment) || {})
@@ -157,9 +210,9 @@ class Messages::MessageBuilder
   # A multipart request carries every value as a string, so `is_voice_message=false` arrives as
   # the string "false", which is `present?` and reads at both providers as an explicit yes. The
   # sibling top-level parameter is cast in the constructor; these were not, and the wrong value
-  # was reaching the database rather than being misread on the way out. Only these two keys are
+  # was reaching the database rather than being misread on the way out. Only these keys are
   # touched: everything else a caller puts in the metadata is theirs to shape.
-  BOOLEAN_ATTACHMENT_METADATA_KEYS = %w[is_voice_message is_recorded_audio].freeze
+  BOOLEAN_ATTACHMENT_METADATA_KEYS = %w[is_voice_message is_recorded_audio is_video_note].freeze
 
   def cast_metadata_flags(values)
     return values unless values.is_a?(Hash)
@@ -282,14 +335,18 @@ class Messages::MessageBuilder
   end
 
   def message_type
-    if @conversation.inbox.channel_type != 'Channel::Api' && @message_type == 'incoming'
-      raise StandardError, 'Incoming messages are only allowed in Api inboxes'
-    end
+    raise StandardError, 'Message type is not supported' unless Message.message_types.key?(@message_type)
+
+    raise StandardError, 'Incoming messages are only allowed in Api inboxes' if !@conversation.inbox.api? && @message_type == 'incoming'
 
     @message_type
   end
 
+  # An activity is a system line with no author, like the ones Chatwoot writes itself for a status or an
+  # assignment. Falling through to the contact would save it as their message and mark them as active.
   def sender
+    return if message_type == 'activity'
+
     agent_side? ? (message_sender || @user) : @conversation.contact
   end
 
@@ -357,7 +414,20 @@ class Messages::MessageBuilder
       echo_id: @params[:echo_id],
       source_id: @params[:source_id]
     }.merge(external_created_at).merge(automation_rule_id).merge(campaign_id)
-      .deep_merge(template_params).merge(zapi_args).deep_merge(scheduled_message_metadata)
+      .deep_merge(template_params).merge(zapi_args).deep_merge(scheduled_message_metadata).merge(send_as)
+  end
+
+  # The number a message in a WhatsApp group goes out through, which every outgoing message there
+  # names: the one picked, else the sender's only one. Message#group_outbound_allowed checks it.
+  def send_as
+    @send_as ||= Whatsapp::Groups::SendAs.attributes_for(
+      user: @user, conversation: @conversation, inbox_id: @params[:send_as_inbox_id],
+      outgoing: %w[outgoing template].include?(@message_type) && !@private
+    )
+  end
+
+  def send_as_channel
+    @account.inboxes.find_by(id: send_as[:sent_via_inbox_id])&.channel if send_as[:sent_via_inbox_id]
   end
 
   def email_inbox?

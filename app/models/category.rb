@@ -61,10 +61,19 @@ class Category < ApplicationRecord
   validates :name, presence: true
   validate :allowed_locales
   validates :locale, uniqueness: { scope: %i[slug portal_id],
-                                   message: I18n.t('errors.categories.locale.unique') }
+                                   message: ->(*) { I18n.t('errors.categories.locale.unique') } }
   accepts_nested_attributes_for :related_categories
 
   scope :search_by_locale, ->(locale) { where(locale: locale) if locale.present? }
+
+  def webhook_data
+    {
+      id: id,
+      locale: locale,
+      name: name,
+      slug: slug
+    }
+  end
 
   def self.search(params)
     search_by_locale(params[:locale]).page(current_page(params)).order(position: :asc)

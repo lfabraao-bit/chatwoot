@@ -344,4 +344,38 @@ RSpec.describe 'Unproven contact merge on public channels', type: :request do
 
     expect(response).to have_http_status(:unauthorized)
   end
+
+  # Upstream v4.20.2 (chatwoot/chatwoot#16689) merges an anonymous widget visitor into the identified
+  # contact whose email or phone number it types, on an inbox where HMAC is optional. Nothing in the
+  # request proves the visitor is that customer, so the guard keeps holding it off.
+  describe 'the email or phone number of a contact that carries an identifier' do
+    before { customer.update!(identifier: 'customer-42') }
+
+    context 'when typed on the pre-chat form' do
+      before do
+        post '/api/v1/widget/conversations',
+             params: { website_token: web_widget.website_token,
+                       contact: { name: 'Someone', email: customer.email, phone_number: customer.phone_number },
+                       message: { content: 'hi' } },
+             headers: headers, as: :json
+      end
+
+      it_behaves_like 'a session that keeps its own contact'
+
+      it 'keeps both values as claims of the visitor' do
+        expect(response).to have_http_status(:success)
+        expect(visitor.reload.additional_attributes).to include('claimed_email' => customer.email,
+                                                                'claimed_phone_number' => customer.phone_number)
+      end
+    end
+
+    context 'when typed on the widget contact update' do
+      before do
+        patch '/api/v1/widget/contact', params: { website_token: web_widget.website_token, email: customer.email },
+                                        headers: headers, as: :json
+      end
+
+      it_behaves_like 'a session that keeps its own contact'
+    end
+  end
 end

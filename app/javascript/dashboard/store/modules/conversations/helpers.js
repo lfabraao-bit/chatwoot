@@ -46,8 +46,17 @@ export const isStaleConversation = (incoming, existing) =>
 export const filterByStatus = (chatStatus, filterStatus) =>
   filterStatus === 'all' ? true : chatStatus === filterStatus;
 
-export const filterByInbox = (shouldFilter, inboxId, chatInboxId) => {
-  const isOnInbox = Number(inboxId) === chatInboxId;
+// A WhatsApp group's conversation is seen through every inbox the group is on in
+// (`audience_inbox_ids`), not only the one that keeps it.
+export const filterByInbox = (
+  shouldFilter,
+  inboxId,
+  chatInboxId,
+  audienceInboxIds = []
+) => {
+  const isOnInbox =
+    Number(inboxId) === chatInboxId ||
+    audienceInboxIds.includes(Number(inboxId));
   return inboxId ? isOnInbox && shouldFilter : shouldFilter;
 };
 
@@ -90,6 +99,7 @@ export const applyPageFilters = (conversation, filters) => {
   const {
     status: chatStatus,
     inbox_id: chatInboxId,
+    audience_inbox_ids: audienceInboxIds = [],
     labels: chatLabels = [],
     meta = {},
     first_reply_created_at: firstReplyOn,
@@ -100,7 +110,12 @@ export const applyPageFilters = (conversation, filters) => {
   const { id: chatTeamId } = team;
 
   let shouldFilter = filterByStatus(chatStatus, status);
-  shouldFilter = filterByInbox(shouldFilter, inboxId, chatInboxId);
+  shouldFilter = filterByInbox(
+    shouldFilter,
+    inboxId,
+    chatInboxId,
+    audienceInboxIds
+  );
   shouldFilter = filterByTeam(shouldFilter, teamId, chatTeamId);
   shouldFilter = filterByLabel(shouldFilter, labels, chatLabels);
   shouldFilter = filterByGroupType(shouldFilter, groupType, chatGroupType);
@@ -183,7 +198,12 @@ export const applyRoleFilter = (
   return false;
 };
 
+export const isLastMessageSort = key =>
+  key === 'last_message_at_desc' || key === 'last_message_at_asc';
+
 const SORT_OPTIONS = {
+  last_message_at_asc: ['sortOnLastMessageAt', 'asc'],
+  last_message_at_desc: ['sortOnLastMessageAt', 'desc'],
   last_activity_at_asc: ['sortOnLastActivityAt', 'asc'],
   last_activity_at_desc: ['sortOnLastActivityAt', 'desc'],
   created_at_asc: ['sortOnCreatedAt', 'asc'],
@@ -202,6 +222,15 @@ const getSortOrderFunction = sortOrder =>
   sortOrder === 'asc' ? sortAscending : sortDescending;
 
 const sortConfig = {
+  sortOnLastMessageAt: (a, b, sortDirection) => {
+    const first = a.last_message_at;
+    const second = b.last_message_at;
+    if (first == null && second != null) return 1;
+    if (second == null && first != null) return -1;
+    const compare = getSortOrderFunction(sortDirection);
+    return compare(first, second) || compare(a.id, b.id);
+  },
+
   sortOnLastActivityAt: (a, b, sortDirection) =>
     getSortOrderFunction(sortDirection)(a.last_activity_at, b.last_activity_at),
 

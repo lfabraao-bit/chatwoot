@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { messageTimestamp } from 'shared/helpers/timeHelper';
 import { useI18n } from 'vue-i18n';
+import { useStore } from 'vuex';
 import { useFunctionGetter } from 'dashboard/composables/store';
 import { useExactTimestamp } from 'shared/composables/useExactTimestamp';
 
@@ -11,8 +12,12 @@ import { useInbox } from 'dashboard/composables/useInbox';
 import { useMessageContext } from './provider.js';
 
 import { MESSAGE_STATUS, MESSAGE_TYPES } from './constants';
+import {
+  currentDateLocale,
+  dateTimeFormat,
+} from 'shared/helpers/localizedDate';
 
-const exactTimestamp = useExactTimestamp();
+const exactTimestamp = useExactTimestamp({ showSeconds: true });
 
 const {
   isAFacebookInbox,
@@ -28,7 +33,8 @@ const {
   isATiktokChannel,
 } = useInbox();
 
-const { t, locale } = useI18n();
+const { t } = useI18n();
+const store = useStore();
 
 const {
   status,
@@ -40,6 +46,10 @@ const {
   additionalAttributes,
   sender,
   currentUserId,
+  inboxId,
+  sentViaInboxId,
+  sentViaInboxName: namedSentViaInbox,
+  groupOrigin,
 } = useMessageContext();
 
 const readableTime = computed(() =>
@@ -94,7 +104,7 @@ const scheduledAtLabel = computed(() => {
     options.year = 'numeric';
   }
 
-  return date.toLocaleString(locale.value.replace('_', '-'), options);
+  return dateTimeFormat(currentDateLocale(), options).format(date);
 });
 
 const scheduledByLabel = computed(() => {
@@ -126,6 +136,17 @@ const scheduledTooltip = computed(() => {
     author: scheduledByLabel.value,
   });
 });
+// A reply sent through another number than the conversation's own names it. A WhatsApp group's
+// message already names its number at the top of the bubble (groupOrigin), so not again here.
+const sentViaInboxName = computed(() => {
+  if (groupOrigin?.value) return '';
+  if (!sentViaInboxId?.value || sentViaInboxId.value === inboxId?.value) {
+    return '';
+  }
+  const viaInbox = store.getters['inboxes/getInbox'](sentViaInboxId.value);
+  return viaInbox?.name || namedSentViaInbox?.value || '';
+});
+
 const exactTime = computed(() => exactTimestamp(createdAt.value));
 
 const showStatusIndicator = computed(() => {
@@ -277,6 +298,18 @@ const deletedByContact = computed(() => {
       class="inline-flex items-center gap-0.5"
     >
       <Icon icon="i-lucide-trash-2" class="size-3" />
+    </span>
+    <span
+      v-if="sentViaInboxName"
+      class="inline-flex items-center gap-0.5"
+      data-testid="message-sent-via"
+    >
+      <Icon icon="i-lucide-send" class="size-3" />
+      {{
+        t('CONVERSATION.GROUP_SEND_AS.SENT_VIA', {
+          inboxName: sentViaInboxName,
+        })
+      }}
     </span>
     <Icon v-if="isPrivate" icon="i-lucide-lock-keyhole" class="size-3" />
     <MessageStatus v-if="showStatusIndicator" :status="statusToShow" />

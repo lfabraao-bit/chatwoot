@@ -4,6 +4,11 @@ import { useI18n } from 'vue-i18n';
 import { useToggle } from '@vueuse/core';
 import { vOnClickOutside } from '@vueuse/components';
 import { useUISettings } from 'dashboard/composables/useUISettings';
+import { useEmitter } from 'dashboard/composables/emitter';
+import {
+  CMD_SWITCH_SORT,
+  CMD_SWITCH_STATUS,
+} from 'dashboard/helper/commandbar/events';
 import { useMapGetter, useStore } from 'dashboard/composables/store.js';
 import wootConstants from 'dashboard/constants/globals';
 import SelectMenu from 'dashboard/components-next/selectmenu/SelectMenu.vue';
@@ -78,6 +83,7 @@ const chatStatusOptions = computed(() => [
   },
 ]);
 
+const sortOptions = useMapGetter('getConversationSortOptions');
 const chatSortOptions = computed(() => [
   {
     label: t('CHAT_LIST.SORT_ORDER_ITEMS.last_activity_at_asc.TEXT'),
@@ -86,6 +92,14 @@ const chatSortOptions = computed(() => [
   {
     label: t('CHAT_LIST.SORT_ORDER_ITEMS.last_activity_at_desc.TEXT'),
     value: 'last_activity_at_desc',
+  },
+  {
+    label: t('CHAT_LIST.SORT_ORDER_ITEMS.last_message_at_desc.TEXT'),
+    value: 'last_message_at_desc',
+  },
+  {
+    label: t('CHAT_LIST.SORT_ORDER_ITEMS.last_message_at_asc.TEXT'),
+    value: 'last_message_at_asc',
   },
   {
     label: t('CHAT_LIST.SORT_ORDER_ITEMS.created_at_desc.TEXT'),
@@ -120,6 +134,11 @@ const chatSortOptions = computed(() => [
     value: 'waiting_since_desc',
   },
 ]);
+const availableChatSortOptions = computed(() =>
+  chatSortOptions.value.filter(option =>
+    sortOptions.value.includes(option.value)
+  )
+);
 
 const chatGroupTypeOptions = computed(() => [
   { label: t('GROUP.FILTER.ALL'), value: '' },
@@ -172,6 +191,8 @@ const handleGroupTypeChange = value => {
   store.dispatch('setChatGroupTypeFilter', value);
   saveSelectedFilter('group_type', value);
 };
+useEmitter(CMD_SWITCH_STATUS, handleStatusChange);
+useEmitter(CMD_SWITCH_SORT, handleSortChange);
 </script>
 
 <template>
@@ -218,7 +239,7 @@ const handleGroupTypeChange = value => {
         </span>
         <SelectMenu
           :model-value="chatSortFilter"
-          :options="chatSortOptions"
+          :options="availableChatSortOptions"
           :label="activeChatSortLabel"
           :sub-menu-position="isOnExpandedLayout ? 'left' : 'right'"
           @update:model-value="handleSortChange"

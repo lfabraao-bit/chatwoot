@@ -43,6 +43,7 @@
 #
 class ScheduledMessage < ApplicationRecord
   include Rails.application.routes.url_helpers
+  include ScheduledGroupSendAs
 
   belongs_to :account
   belongs_to :inbox
@@ -52,8 +53,10 @@ class ScheduledMessage < ApplicationRecord
   belongs_to :recurring_scheduled_message, optional: true
 
   has_one_attached :attachment
+  include AccountScopedAttachment
+  validates_attachment_within_account :attachment
 
-  enum status: { draft: 0, pending: 1, sent: 2, failed: 3, held: 4 }
+  enum :status, { draft: 0, pending: 1, sent: 2, failed: 3, held: 4 }
 
   before_validation :process_message_variables, if: :content_changed?
 
@@ -90,7 +93,7 @@ class ScheduledMessage < ApplicationRecord
       status: status, scheduled_at: scheduled_at&.to_i,
       template_params: template_params, author_id: author_id,
       author_type: author_type, message_id: message_id,
-      hold_on_reply: hold_on_reply,
+      hold_on_reply: hold_on_reply, sent_via_inbox_id: sent_via_inbox_id, failure_reason: failure_reason,
       created_at: created_at.to_i, updated_at: updated_at.to_i
     }
   end
@@ -128,6 +131,8 @@ class ScheduledMessage < ApplicationRecord
   def only_status_changed?
     changed_attributes.keys == ['status']
   end
+
+  def scheduled_to_send? = pending?
 
   def scheduled_at_must_be_in_future
     return if scheduled_at.blank?
@@ -179,7 +184,7 @@ class ScheduledMessage < ApplicationRecord
     {
       'contact' => ContactDrop.new(conversation.contact),
       'conversation' => ConversationDrop.new(conversation),
-      'inbox' => InboxDrop.new(inbox),
+      'inbox' => InboxDrop.new(Conversations::ShownInbox.sending(self)),
       'account' => AccountDrop.new(account)
     }
   end

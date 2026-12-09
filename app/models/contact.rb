@@ -52,11 +52,11 @@ class Contact < ApplicationRecord # rubocop:disable Metrics/ClassLength
 
   validates :account_id, presence: true
   validates :email, allow_blank: true, uniqueness: { scope: [:account_id], case_sensitive: false },
-                    format: { with: Devise.email_regexp, message: I18n.t('errors.contacts.email.invalid') }
+                    format: { with: Devise.email_regexp, message: ->(*) { I18n.t('errors.contacts.email.invalid') } }
   validates :identifier, allow_blank: true, uniqueness: { scope: [:account_id] }
   validates :phone_number,
             allow_blank: true, uniqueness: { scope: [:account_id] },
-            format: { with: /\A\+[1-9]\d{1,14}\z/, message: I18n.t('errors.contacts.phone_number.invalid') }
+            format: { with: /\A\+[1-9]\d{1,14}\z/, message: ->(*) { I18n.t('errors.contacts.phone_number.invalid') } }
 
   belongs_to :account
   has_many :conversations, dependent: :destroy_async
@@ -75,10 +75,11 @@ class Contact < ApplicationRecord # rubocop:disable Metrics/ClassLength
   after_update_commit :forget_whatsapp_missing_answers, if: :saved_change_to_phone_number?
   after_destroy_commit :dispatch_destroy_event
   before_save :sync_contact_attributes
+  after_update :restart_group_filing, if: -> { group_type_group? && saved_change_to_blocked?(from: true, to: false) }
   include ContactCompanyAssociation
 
-  enum contact_type: { visitor: 0, lead: 1, customer: 2 }
-  enum group_type: { individual: 0, group: 1 }, _prefix: true
+  enum :contact_type, { visitor: 0, lead: 1, customer: 2 }
+  enum :group_type, { individual: 0, group: 1 }, prefix: true
 
   scope :order_on_last_activity_at, lambda { |direction|
     order(
@@ -147,8 +148,11 @@ class Contact < ApplicationRecord # rubocop:disable Metrics/ClassLength
     contact_inboxes.find_by!(inbox_id: inbox_id).source_id
   end
 
+  # The channel of a number still in this WhatsApp group, never the account's system inbox that
+  # keeps the group's conversation (Whatsapp::Groups::SystemInbox), which has no number.
   def group_channel
-    contact_inboxes.first&.inbox&.channel
+    row = Whatsapp::Groups::Admission.active_rows(self).first if group_type_group?
+    (row || contact_inboxes.joins(:inbox).find_by(inboxes: { whatsapp_groups_system: false }))&.inbox&.channel
   end
 
   # Whether the number behind one inbox has left the WhatsApp group this contact is.
@@ -179,6 +183,11 @@ class Contact < ApplicationRecord # rubocop:disable Metrics/ClassLength
     }
     data[:company_id] = company_id if account.feature_enabled?('companies')
     data
+  end
+
+  # The widget learns which details the contact has, not their values
+  def widget_presence_data
+    { has_email: email.present?, has_name: name.present?, has_phone_number: phone_number.present? }
   end
 
   def webhook_data
@@ -215,6 +224,14 @@ class Contact < ApplicationRecord # rubocop:disable Metrics/ClassLength
   end
 
   private
+
+  # A blocked group files nothing, and what it sent meanwhile must not come back through a
+  # history import or a late delivery once it is unblocked: it is kept again from now. The group's
+  # row in the system inbox carries the boundary, created here when the group was never on anywhere,
+  # so a gap that shows it later starts no earlier (Whatsapp::Groups::SystemInbox.resume_filing!).
+  def restart_group_filing
+    Whatsapp::Groups::SystemInbox.move_boundary!(Whatsapp::Groups::SystemInbox.row_for!(self), Time.current)
+  end
 
   def ip_lookup
     return unless account.feature_enabled?('ip_lookup')

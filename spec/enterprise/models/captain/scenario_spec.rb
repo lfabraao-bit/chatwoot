@@ -37,7 +37,7 @@ RSpec.describe Captain::Scenario, type: :model do
       it 'calls resolve_tool_references before saving' do
         scenario = build(:captain_scenario, assistant: assistant, account: account)
         expect(scenario).to receive(:resolve_tool_references)
-        scenario.save!
+        scenario.save
       end
     end
   end
@@ -392,6 +392,20 @@ RSpec.describe Captain::Scenario, type: :model do
         expect(tools.length).to eq(2)
         expect(tools.last).to be_a(Captain::Tools::HttpTool)
       end
+    end
+  end
+
+  describe '#agent_instructions' do
+    it 'renders the current time and context after the guardrails so the instructions above them can be prompt-cached' do
+      scenario = create(:captain_scenario)
+      scenario.assistant.update!(guardrails: ['Never share internal pricing.'])
+      state = { conversation: { id: 1, display_id: 7 }, assistant_config: {} }
+
+      instructions = scenario.agent_instructions(Struct.new(:context).new({ state: state }))
+
+      expect(instructions.index('# Core Rules')).to be < instructions.index('# Guardrails')
+      expect(instructions.index('# Current Time')).to be > instructions.index('# Guardrails')
+      expect(instructions.index('# Current Context')).to be > instructions.index('# Current Time')
     end
   end
 

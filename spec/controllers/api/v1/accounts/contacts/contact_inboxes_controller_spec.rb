@@ -2,7 +2,7 @@ require 'rails_helper'
 
 RSpec.describe '/api/v1/accounts/{account.id}/contacts/:id/contact_inboxes', type: :request do
   let(:account) { create(:account) }
-  let(:contact) { create(:contact, account: account, email: 'f.o.o.b.a.r@gmail.com') }
+  let(:contact) { create(:contact, account: account, email: 'f.o.o.b.a.r@gmail.com', identifier: 'contact-identifier') }
   let(:channel_twilio_sms) { create(:channel_twilio_sms, account: account) }
   let(:channel_email) { create(:channel_email, account: account) }
   let(:channel_api) { create(:channel_api, account: account) }
@@ -32,6 +32,23 @@ RSpec.describe '/api/v1/accounts/{account.id}/contacts/:id/contact_inboxes', typ
         expect(contact_inbox.hmac_verified).to be(false)
       end
 
+      # Replies to a group go to its membership's source_id, which only the provider records.
+      it 'never makes a WhatsApp group membership from the source_id it is given' do
+        whatsapp_inbox = create(:channel_whatsapp, account: account, provider: 'baileys', validate_provider_config: false,
+                                                   sync_templates: false).inbox
+        group = create(:contact, account: account, identifier: ['120363000000000098', 'g.us'].join('@'), group_type: :group)
+        create(:inbox_member, inbox: whatsapp_inbox, user: agent)
+
+        expect do
+          post "/api/v1/accounts/#{account.id}/contacts/#{group.id}/contact_inboxes",
+               params: { inbox_id: whatsapp_inbox.id, source_id: '5511999990000' },
+               headers: agent.create_new_auth_token,
+               as: :json
+        end.not_to change(ContactInbox, :count)
+
+        expect(response).to have_http_status(:not_found)
+      end
+
       it 'creates a valid email contact inbox' do
         create(:inbox_member, inbox: channel_email.inbox, user: agent)
         expect do
@@ -45,7 +62,7 @@ RSpec.describe '/api/v1/accounts/{account.id}/contacts/:id/contact_inboxes', typ
         expect(contact.reload.contact_inboxes.map(&:inbox_id)).to include(channel_email.inbox.id)
       end
 
-      it 'creates an hmac verified contact inbox' do
+      it 'does not trust client supplied hmac_verified param' do
         create(:inbox_member, inbox: channel_api.inbox, user: agent)
         expect do
           post "/api/v1/accounts/#{account.id}/contacts/#{contact.id}/contact_inboxes",
@@ -57,7 +74,63 @@ RSpec.describe '/api/v1/accounts/{account.id}/contacts/:id/contact_inboxes', typ
         expect(response).to have_http_status(:success)
         contact_inbox = contact.reload.contact_inboxes.find_by(inbox_id: channel_api.inbox.id)
         expect(contact_inbox).to be_present
+        expect(contact_inbox.hmac_verified).to be(false)
+      end
+
+      it 'creates an hmac verified contact inbox with a valid identifier hash' do
+        create(:inbox_member, inbox: channel_api.inbox, user: agent)
+        identifier_hash = OpenSSL::HMAC.hexdigest('sha256', channel_api.hmac_token, contact.identifier)
+
+        expect do
+          post "/api/v1/accounts/#{account.id}/contacts/#{contact.id}/contact_inboxes",
+               params: { inbox_id: channel_api.inbox.id, identifier: contact.identifier, identifier_hash: identifier_hash },
+               headers: agent.create_new_auth_token,
+               as: :json
+        end.to change(ContactInbox, :count).by(1)
+
+        expect(response).to have_http_status(:success)
+        contact_inbox = contact.reload.contact_inboxes.find_by(inbox_id: channel_api.inbox.id)
+        expect(contact_inbox).to be_present
         expect(contact_inbox.hmac_verified).to be(true)
+      end
+
+      it 'does not mark the contact inbox hmac verified with an invalid identifier hash' do
+        create(:inbox_member, inbox: channel_api.inbox, user: agent)
+        identifier_hash = OpenSSL::HMAC.hexdigest('sha256', 'wrong-token', contact.identifier)
+
+        post "/api/v1/accounts/#{account.id}/contacts/#{contact.id}/contact_inboxes",
+             params: { inbox_id: channel_api.inbox.id, identifier: contact.identifier, identifier_hash: identifier_hash },
+             headers: agent.create_new_auth_token,
+             as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(contact.reload.contact_inboxes.find_by(inbox_id: channel_api.inbox.id).hmac_verified).to be(false)
+      end
+
+      it 'does not mark the contact inbox hmac verified when the identifier is missing' do
+        create(:inbox_member, inbox: channel_api.inbox, user: agent)
+        identifier_hash = OpenSSL::HMAC.hexdigest('sha256', channel_api.hmac_token, contact.identifier)
+
+        post "/api/v1/accounts/#{account.id}/contacts/#{contact.id}/contact_inboxes",
+             params: { inbox_id: channel_api.inbox.id, identifier_hash: identifier_hash },
+             headers: agent.create_new_auth_token,
+             as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(contact.reload.contact_inboxes.find_by(inbox_id: channel_api.inbox.id).hmac_verified).to be(false)
+      end
+
+      it 'does not mark the contact inbox hmac verified when the identifier belongs to another contact' do
+        create(:inbox_member, inbox: channel_api.inbox, user: agent)
+        identifier_hash = OpenSSL::HMAC.hexdigest('sha256', channel_api.hmac_token, 'other-identifier')
+
+        post "/api/v1/accounts/#{account.id}/contacts/#{contact.id}/contact_inboxes",
+             params: { inbox_id: channel_api.inbox.id, identifier: 'other-identifier', identifier_hash: identifier_hash },
+             headers: agent.create_new_auth_token,
+             as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(contact.reload.contact_inboxes.find_by(inbox_id: channel_api.inbox.id).hmac_verified).to be(false)
       end
 
       it 'throws error for invalid source id' do

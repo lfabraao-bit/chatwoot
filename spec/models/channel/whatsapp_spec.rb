@@ -296,9 +296,8 @@ RSpec.describe Channel::Whatsapp do
 
   describe 'validate_provider_config' do
     let(:channel) do
-      build(:channel_whatsapp, provider: 'whatsapp_cloud', account: create(:account)).tap do |cloud|
-        cloud.provider_config = cloud.provider_config.merge('app_secret' => 'test_app_secret')
-      end
+      build(:channel_whatsapp, provider: 'whatsapp_cloud', account: create(:account),
+                               provider_config: { 'api_key' => 'test_key', 'phone_number_id' => 'random_id', 'app_secret' => 'test_secret' })
     end
 
     it 'validates false when provider config is wrong' do
@@ -327,6 +326,86 @@ RSpec.describe Channel::Whatsapp do
       stub_request(:get, 'https://graph.facebook.com/v14.0//phone_numbers?fields=id&limit=100&access_token=test_key')
         .to_return(status: 200, body: { data: [{ id: 'another_phone_id' }] }.to_json, headers: { 'Content-Type' => 'application/json' })
       expect(channel.save).to be(false)
+    end
+  end
+
+  describe 'app secret requirement' do
+    let(:account) { create(:account) }
+    let(:manual_config) { { 'api_key' => 'test_key', 'phone_number_id' => '123456789', 'source' => 'manual_setup_v2' } }
+
+    def build_manual_channel(provider_config)
+      build(:channel_whatsapp, account: account, provider: 'whatsapp_cloud', provider_config: provider_config).tap do |channel|
+        allow(channel).to receive(:validate_provider_config)
+        allow(channel).to receive(:sync_templates)
+      end
+    end
+
+    it 'is required to create a manual whatsapp cloud channel' do
+      channel = build_manual_channel(manual_config)
+
+      expect(channel).not_to be_valid
+      expect(channel.errors[:provider_config]).to include('App secret is required')
+    end
+
+    it 'creates a manual whatsapp cloud channel with an app secret' do
+      expect(build_manual_channel(manual_config.merge('app_secret' => 'secret'))).to be_valid
+    end
+
+    it 'is not required for embedded signup channels' do
+      expect(build_manual_channel(manual_config.merge('source' => 'embedded_signup'))).to be_valid
+    end
+
+    context 'with an existing manual channel without an app secret' do
+      let(:channel) do
+        build_manual_channel(manual_config).tap { |channel| channel.save!(validate: false) }
+      end
+
+      it 'is pending app secret setup' do
+        expect(channel.app_secret_pending?).to be(true)
+      end
+
+      it 'still allows updates without an app secret' do
+        channel.provider_config = channel.provider_config.merge('api_key' => 'new_key')
+
+        expect(channel).to be_valid
+      end
+
+      it 'is no longer pending once an app secret is added' do
+        channel.update!(provider_config: channel.provider_config.merge('app_secret' => 'secret'))
+
+        expect(channel.app_secret_pending?).to be(false)
+      end
+    end
+
+    # The fork keeps the stored secret over an update that leaves it out (keep_app_secret), so a
+    # configured secret cannot be removed by an update at all.
+    it 'cannot be removed once configured' do
+      channel = build_manual_channel(manual_config.merge('app_secret' => 'secret'))
+      channel.save!
+      channel.provider_config = channel.provider_config.except('app_secret')
+
+      expect(channel).to be_valid
+      expect(channel.provider_config['app_secret']).to eq('secret')
+    end
+
+    it 'is required when a 360dialog channel switches to whatsapp cloud' do
+      channel = build(:channel_whatsapp, account: account, provider: 'default').tap do |dialog_channel|
+        allow(dialog_channel).to receive(:validate_provider_config)
+        allow(dialog_channel).to receive(:sync_templates)
+      end
+      channel.save!
+      channel.assign_attributes(provider: 'whatsapp_cloud', provider_config: manual_config)
+
+      expect(channel).not_to be_valid
+      expect(channel.errors[:provider_config]).to include('App secret is required')
+    end
+
+    it 'is required when an embedded signup channel moves to manual setup' do
+      channel = build_manual_channel(manual_config.merge('source' => 'embedded_signup'))
+      channel.save!
+      channel.provider_config = channel.provider_config.merge('source' => 'manual_setup_v2')
+
+      expect(channel).not_to be_valid
     end
   end
 
@@ -526,6 +605,62 @@ RSpec.describe Channel::Whatsapp do
     end
   end
 
+  describe 'webhook_token' do
+    let(:webhook_url) { 'https://waba.360dialog.io/v1/configs/webhook' }
+    let(:channel) do
+      existing = create(:channel_whatsapp, provider: 'default', sync_templates: false, validate_provider_config: false)
+      existing.update_column(:provider_config, existing.provider_config.except('webhook_token')) # rubocop:disable Rails/SkipsModelValidations
+      described_class.find(existing.id)
+    end
+
+    it 'registers the webhook url with a new webhook token on save' do
+      stub_request(:post, webhook_url)
+
+      channel.update!(message_templates: [])
+
+      token = channel.reload.provider_config['webhook_token']
+      expect(token).to be_present
+      expect(a_request(:post, webhook_url).with { |req| JSON.parse(req.body)['url'].end_with?("?webhook_token=#{token}") }).to have_been_made
+    end
+
+    it 'registers the same webhook token from overlapping saves' do
+      registered_urls = []
+      stub_request(:post, webhook_url).with { |req| registered_urls << JSON.parse(req.body)['url'] }
+      stale_channel = described_class.find(channel.id)
+
+      channel.update!(message_templates: [])
+      stale_channel.update!(message_templates: [])
+
+      token = channel.reload.provider_config['webhook_token']
+      expect(registered_urls.map { |url| url.split('?webhook_token=').last }).to eq([token, token])
+    end
+
+    it 'does not store the webhook token when the webhook url is not accepted' do
+      stub_request(:post, webhook_url).to_return(status: 401)
+
+      expect(channel.update(message_templates: [])).to be(false)
+      expect(channel.reload.provider_config['webhook_token']).to be_nil
+    end
+
+    it 'does not register the webhook url when the channel is invalid' do
+      stub_request(:post, webhook_url)
+      duplicate = described_class.new(account: channel.account, provider: 'default', phone_number: channel.phone_number,
+                                      provider_config: { 'api_key' => 'test_key' })
+
+      expect(duplicate.save).to be(false)
+      expect(a_request(:post, webhook_url)).not_to have_been_made
+    end
+
+    it 'keeps an existing webhook token' do
+      stub_request(:post, webhook_url)
+      channel.update!(provider_config: channel.provider_config.merge('webhook_token' => 'existing-token'))
+
+      channel.update!(message_templates: [])
+
+      expect(channel.reload.provider_config['webhook_token']).to eq('existing-token')
+    end
+  end
+
   describe 'webhook setup after creation' do
     let(:account) { create(:account) }
     let(:webhook_service) { instance_double(Whatsapp::WebhookSetupService) }
@@ -566,6 +701,7 @@ RSpec.describe Channel::Whatsapp do
                provider_config: {
                  'business_account_id' => 'test_waba_id',
                  'api_key' => 'test_access_token',
+                 'app_secret' => 'test_app_secret',
                  'source' => nil
                },
                validate_provider_config: false,
@@ -1003,32 +1139,101 @@ RSpec.describe Channel::Whatsapp do
       create(:channel_whatsapp, provider: 'baileys', validate_provider_config: false, sync_templates: false)
     end
 
-    # The dashboard keeps the inbox list in IndexedDB and fetches it again only when the
-    # account's inbox key moves. A browser that missed the live event (a closed tab, a
-    # sleeping laptop, a cable that reconnected) went on showing a dropped session as
-    # connected, because a connection change never moved the key (#856).
     def inbox_key = channel.inbox.account.reload.cache_keys[:inbox]
 
-    it 'moves the account inbox key when the connection changes' do
+    # A moved inbox key sends every open dashboard after the whole inbox list and the pins.
+    # Sessions flapping on a large account turned that into most of the web server's load,
+    # so the state travels only in the targeted event, and a dashboard that missed it asks
+    # `GET /inboxes/provider_connections` when it loads or reconnects (#856).
+    it 'leaves the inbox and the account inbox key alone when the connection changes' do
       channel.update_provider_connection!(connection: 'open')
+      inbox = channel.inbox
       before = travel(1.second) { inbox_key }
 
-      travel(2.seconds) { channel.update_provider_connection!(connection: 'close') }
-
-      expect(inbox_key).not_to eq(before)
+      expect do
+        travel(2.seconds) { channel.update_provider_connection!(connection: 'close') }
+      end.not_to(change { inbox.reload.updated_at })
+      expect(inbox_key).to eq(before)
+      expect(channel.reload.provider_connection).to eq('connection' => 'close')
     end
 
-    it 'moves the account inbox key when the connection is cleared' do
+    it 'leaves the account inbox key alone when the connection is cleared' do
       channel.update_provider_connection!(connection: 'open')
       before = travel(1.second) { inbox_key }
 
       travel(2.seconds) { channel.update_provider_connection!({}) }
 
-      expect(inbox_key).not_to eq(before)
+      expect(inbox_key).to eq(before)
     end
 
-    # A new QR arrives every few seconds while a phone is pairing; touching the inbox for
-    # each one would invalidate every agent's cached inbox list for nothing.
+    it 'does not announce an account cache invalidation for a connection change' do
+      channel.update_provider_connection!(connection: 'open')
+      allow(Rails.configuration.dispatcher).to receive(:dispatch).and_call_original
+
+      channel.update_provider_connection!(connection: 'close')
+
+      expect(Rails.configuration.dispatcher).not_to have_received(:dispatch)
+        .with(Events::Types::ACCOUNT_CACHE_INVALIDATED, anything, anything)
+    end
+
+    # Account webhooks heard about a connection transition through the inbox touch, as
+    # `inbox_updated`, and still do. A QR rotation never was a transition.
+    describe 'account webhooks' do
+      let(:webhook_events) { [] }
+
+      before do
+        create(:webhook, account: channel.inbox.account, subscriptions: ['inbox_updated'])
+        allow(Rails.configuration.dispatcher).to receive(:dispatch).and_call_original
+        allow(Rails.configuration.dispatcher).to receive(:dispatch)
+          .with(Events::Types::INBOX_UPDATED, anything, anything) do |name, time, data|
+            webhook_events << Events::Base.new(name, time, data)
+          end
+        allow(WebhookJob).to receive(:perform_later)
+      end
+
+      def deliver_to_webhooks
+        webhook_events.each { |event| WebhookListener.instance.inbox_updated(event) }
+      end
+
+      it 'tells them about a connection transition' do
+        channel.update_provider_connection!(connection: 'open')
+        webhook_events.clear
+
+        with_modified_env ENABLE_INBOX_EVENTS: 'true' do
+          channel.update_provider_connection!(connection: 'close')
+        end
+        deliver_to_webhooks
+
+        expect(webhook_events.map { |event| event.data[:changed_attributes] }).to eq([{ connection: %w[open close] }])
+        expect(WebhookJob).to have_received(:perform_later)
+          .with(anything, hash_including(event: 'inbox_updated',
+                                         changed_attributes: [{ connection: { previous_value: 'open', current_value: 'close' } }]),
+                anything, anything).once
+      end
+
+      it 'says nothing about a QR rotation' do
+        channel.update_provider_connection!(connection: 'connecting', qr_data_url: 'qr-1')
+        webhook_events.clear
+
+        with_modified_env ENABLE_INBOX_EVENTS: 'true' do
+          channel.update_provider_connection!(connection: 'connecting', qr_data_url: 'qr-2')
+        end
+        deliver_to_webhooks
+
+        expect(webhook_events).to be_empty
+        expect(WebhookJob).not_to have_received(:perform_later)
+      end
+
+      it 'says nothing while inbox events are off' do
+        channel.update_provider_connection!(connection: 'open')
+
+        channel.update_provider_connection!(connection: 'close')
+
+        expect(webhook_events).to be_empty
+      end
+    end
+
+    # A new QR arrives every few seconds while a phone is pairing.
     it 'leaves the inbox alone when only the rest of the connection changes' do
       channel.update_provider_connection!(connection: 'connecting', qr_data_url: 'qr-1')
       inbox = channel.inbox
@@ -1048,8 +1253,6 @@ RSpec.describe Channel::Whatsapp do
 
     it 'pushes a targeted event through the sync dispatcher only' do
       sync_dispatcher = Rails.configuration.dispatcher.sync_dispatcher
-      # A change of `connection` also moves the account's inbox key, which announces itself
-      # with its own event; this one is about the targeted push.
       allow(sync_dispatcher).to receive(:dispatch)
 
       channel.update_provider_connection!(connection: 'open')
@@ -1649,7 +1852,7 @@ RSpec.describe Channel::Whatsapp do
     it 'returns true for manual whatsapp_cloud channels with calling_enabled' do
       channel = create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud',
                                           validate_provider_config: false, sync_templates: false)
-      channel.update!(provider_config: channel.provider_config.merge('source' => 'manual', 'calling_enabled' => true, 'app_secret' => 's'))
+      channel.update!(provider_config: channel.provider_config.merge('source' => 'manual', 'app_secret' => 'secret', 'calling_enabled' => true))
 
       expect(channel.voice_enabled?).to be true
     end

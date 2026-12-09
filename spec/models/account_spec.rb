@@ -185,7 +185,11 @@ RSpec.describe Account do
         feature_company_enrichment: 1 << 10,
         feature_stripe_integration: 1 << 11,
         feature_mobile_voice_push: 1 << 12,
-        feature_auto_translate: 1 << 13
+        feature_auto_translate: 1 << 13,
+        feature_copilot_workflows: 1 << 14,
+        feature_shopify_custom_apps: 1 << 15,
+        feature_captain_mcp_servers: 1 << 16,
+        feature_last_message_sort: 1 << 17
       )
       expect(described_class.flag_mapping['feature_flags_ext_1'][:feature_whatsapp_manual_transfer]).to eq(1)
       expect(described_class.flag_mapping['feature_flags_ext_1'][:feature_data_import]).to eq(2)
@@ -622,6 +626,38 @@ RSpec.describe Account do
       expect(account).not_to be_valid
       expect(account.errors[:brand_logo_email]).to include('is larger than 2 MB')
     end
+
+    it 'accepts a fresh upload passed as a signed blob id' do
+      account.brand_logo_email = get_blob_for('spec/assets/avatar.png', 'image/png').signed_id
+
+      expect(account).to be_valid
+    end
+
+    it 'accepts its own logo sent back as a signed blob id' do
+      attach(Rails.root.join('spec/assets/avatar.png').open, 'avatar.png', 'image/png')
+      account.save!
+
+      account.reload.brand_logo_email = account.brand_logo_email.blob.signed_id
+
+      expect(account).to be_valid
+    end
+
+    it 'accepts a logo taken from its own message sent back by signed id' do
+      message = create(:message, :with_attachment, account: account)
+      signed_id = message.attachments.first.file.blob.signed_id
+      account.update!(brand_logo_email: signed_id)
+
+      account.reload.brand_logo_email = signed_id
+
+      expect(account).to be_valid
+    end
+
+    it 'refuses a blob attached in another account' do
+      account.brand_logo_email = create(:message, :with_attachment).attachments.first.file.blob.signed_id
+
+      expect(account).not_to be_valid
+      expect(account.errors[:brand_logo_email]).to be_present
+    end
   end
 
   describe 'captain_preferences' do
@@ -652,13 +688,13 @@ RSpec.describe Account do
 
     describe 'with saved model preferences' do
       it 'returns saved preferences merged with defaults' do
-        account.update!(captain_models: { 'editor' => 'gpt-4.1-mini', 'assistant' => 'gpt-5.2' })
+        account.update!(captain_models: { 'editor' => 'gpt-5.1', 'assistant' => 'gpt-5.2' })
 
         prefs = account.captain_preferences
 
-        expect(prefs[:models]['editor']).to eq('gpt-4.1-mini')
+        expect(prefs[:models]['editor']).to eq('gpt-5.1')
         expect(prefs[:models]['assistant']).to eq('gpt-5.2')
-        expect(prefs[:models]['copilot']).to eq(Llm::Models.default_model_for('copilot'))
+        expect(prefs[:models]['copilot_workflows']).to eq(Llm::Models.default_model_for('copilot_workflows'))
       end
     end
 
@@ -670,7 +706,7 @@ RSpec.describe Account do
 
         expect(prefs[:features]['editor']).to be true
         expect(prefs[:features]['assistant']).to be true
-        expect(prefs[:features]['copilot']).to be false
+        expect(prefs[:features]['copilot_workflows']).to be false
       end
     end
 
@@ -683,13 +719,13 @@ RSpec.describe Account do
       end
 
       it 'accepts valid model for a feature' do
-        account.captain_models = { 'editor' => 'gpt-4.1-mini', 'help_center_query_translation' => 'gpt-4.1-nano' }
+        account.captain_models = { 'editor' => 'gpt-5.1', 'help_center_query_translation' => 'gpt-6-luna' }
 
         expect(account).to be_valid
       end
 
       it 'rejects unknown feature keys' do
-        account.captain_models = { 'unknown_feature' => 'gpt-4.1' }
+        account.captain_models = { 'unknown_feature' => 'gpt-5.1' }
 
         expect(account).not_to be_valid
         expect(account.errors[:captain_models]).to include("'unknown_feature' is not a known feature")

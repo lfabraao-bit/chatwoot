@@ -42,6 +42,17 @@ const preserveConversationMessageState = (
   dataFetched: existingConversation.dataFetched,
 });
 
+// Delayed list responses and websocket events can arrive after a newer reply.
+const advanceLastMessageAt = (conversation, timestamp) => {
+  if (
+    timestamp != null &&
+    (conversation.last_message_at == null ||
+      timestamp > conversation.last_message_at)
+  ) {
+    conversation.last_message_at = timestamp;
+  }
+};
+
 // mutations
 // MessageFinder's page size: a first page shorter than this is the whole thread.
 const MESSAGE_PAGE_SIZE = 20;
@@ -78,6 +89,10 @@ export const mutations = {
       const indexInCurrentList = newAllConversations.findIndex(
         c => c.id === conversation.id
       );
+      advanceLastMessageAt(
+        conversation,
+        newAllConversations[indexInCurrentList]?.last_message_at
+      );
       if (indexInCurrentList < 0) {
         newAllConversations.push(conversation);
       } else if (conversation.id !== _state.selectedChatId) {
@@ -100,7 +115,13 @@ export const mutations = {
     const selectedConversation = getConversationById(_state)(
       _state.selectedChatId
     );
+    const previousTimes = new Map(
+      _state.allConversations.map(chat => [chat.id, chat.last_message_at])
+    );
     const replacementList = [...conversationList];
+    replacementList.forEach(chat =>
+      advanceLastMessageAt(chat, previousTimes.get(chat.id))
+    );
     if (selectedConversation) {
       const selectedConversationIndex = replacementList.findIndex(
         conversation => conversation.id === selectedConversation.id
@@ -248,13 +269,21 @@ export const mutations = {
     const id = message.conversation_id;
     const existingAttachments = _state.attachments[id] || [];
 
-    const attachmentsToAdd = message.attachments.filter(attachment => {
-      // if the attachment is not already in the store, add it
-      // this is to prevent duplicates
-      return !existingAttachments.some(
-        existingAttachment => existingAttachment.id === attachment.id
-      );
-    });
+    const attachmentsToAdd = message.attachments
+      .filter(attachment => {
+        // if the attachment is not already in the store, add it
+        // this is to prevent duplicates
+        return !existingAttachments.some(
+          existingAttachment => existingAttachment.id === attachment.id
+        );
+      })
+      // The gallery header reads these, which the attachments endpoint adds
+      // and a message's own attachments lack.
+      .map(attachment => ({
+        ...attachment,
+        created_at: message.created_at,
+        sender: message.sender,
+      }));
 
     // replace the attachments in the store
     _state.attachments[id] = [...existingAttachments, ...attachmentsToAdd];
@@ -280,6 +309,7 @@ export const mutations = {
     });
     if (!chat) return;
 
+    advanceLastMessageAt(chat, message.conversation?.last_message_at);
     const pendingMessageIndex = findPendingMessageIndex(chat, message);
     if (pendingMessageIndex !== -1) {
       // MESSAGE_UPDATED cables can arrive out of order when the user toggles a
@@ -356,6 +386,7 @@ export const mutations = {
     if (index > -1) {
       const selectedConversation = allConversations[index];
 
+      advanceLastMessageAt(selectedConversation, conversation.last_message_at);
       // ignore out of order events
       if (isStaleConversation(conversation, selectedConversation)) return;
 
@@ -364,6 +395,7 @@ export const mutations = {
         event_metadata: eventMetadata,
         ...updates
       } = conversation;
+      advanceLastMessageAt(updates, selectedConversation.last_message_at);
       allConversations[index] = { ...selectedConversation, ...updates };
       // The reactions controller dispatches CONVERSATION_UPDATED solely to
       // refresh the chat list preview after a toggle (add/replace/remove); the
