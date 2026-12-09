@@ -30,6 +30,23 @@ Esta branch atualiza o fork NexusZap para a base Fazer `v4.20.3-fazer-ai.158`, q
 - `NEXUSZAP_RELEASE_NOTES.md`
   - Registra a base usada, o escopo dos patches próprios, os arquivos modificados e o procedimento de promoção.
 
+- `public/brand-assets/nexuszap-logo.png`
+  - Logo principal NexusZap para a tela de login e o painel em tema claro.
+
+- `public/brand-assets/nexuszap-logo-dark.png`
+  - Logo NexusZap para tema escuro.
+
+- `public/brand-assets/nexuszap-logo-thumbnail.png`
+  - Ícone quadrado NexusZap para favicon e PWA.
+
+Após o deploy, use estes caminhos na página de marca:
+
+```text
+/brand-assets/nexuszap-logo.png
+/brand-assets/nexuszap-logo-dark.png
+/brand-assets/nexuszap-logo-thumbnail.png
+```
+
 ### Escopo e implantação
 
 - Esta branch é apenas de atualização e validação; ela **não aciona deploy automaticamente**.
