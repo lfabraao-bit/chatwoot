@@ -920,6 +920,11 @@ Rails.application.routes.draw do
       root to: 'dashboard#index'
 
       resource :app_config, only: [:show, :create]
+      resource :commercial_plans, only: [:show], controller: 'commercial_plans' do
+        patch :catalog, on: :collection
+        get :assignment, on: :collection
+        patch :assignment, action: :update_assignment, on: :collection
+      end
       resource :user_diagnostics, only: [:show, :create] do
         post :destroy_subscriptions, on: :collection
       end

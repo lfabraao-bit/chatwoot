@@ -218,6 +218,40 @@ pt_BR:
       avg_customer_waiting_time: Tempo médio de espera do cliente
       resolution_count: Contagem de Resolução
   super_admin:
+    commercial_plans:
+      title: "Planos comerciais"
+      description: "Gerencie os planos e as franquias de cada empresa."
+      billing_notice: "Catálogo e consulta de consumo. Os bloqueios automáticos e a cobrança serão implementados em seguida."
+      name: "Nome do plano"
+      integrations: "API externa e webhooks"
+      save: "Salvar"
+      accounts: "Empresas"
+      unassigned: "Sem plano atribuído"
+      manage: "Gerenciar plano"
+      plan: "Plano"
+      addons: "Adicionais"
+      social_hint: "Pacotes de redes sociais estão disponíveis para o plano Essencial."
+      usage: "Consumo / limites do plano"
+      usage_hint: "O armazenamento considera os arquivos anexados às conversas. Cópias de backup ficam fora da franquia."
+      history: "Histórico de atribuições"
+      changed_by: "Administrador nº %{id}"
+      saved: "Plano comercial salvo."
+      invalid_input: "Confira o plano e informe quantidades válidas."
+      fields:
+        users: "Usuários"
+        whatsapp: "Números de WhatsApp"
+        email: "Caixas de email"
+        instagram: "Contas do Instagram"
+        messenger: "Páginas do Messenger"
+        storage_gb: "Armazenamento (GB)"
+        teams: "Equipes"
+        automation_rules: "Regras de automação"
+      addon_fields:
+        users: "Usuários extras"
+        whatsapp: "WhatsApps extras"
+        email: "Emails extras"
+        storage_packs: "Armazenamento extra (5 GB cada)"
+        social_packs: "Pacotes de redes sociais"
     instance_status:
       whatsapp_connector:
         label: 'Conector do WhatsApp (nativo)'
