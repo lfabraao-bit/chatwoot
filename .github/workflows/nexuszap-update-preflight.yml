@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: nexuszap-update-421
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   merge-check:
@@ -104,6 +104,7 @@ jobs:
           bundle exec rspec \
             spec/builders/agent_builder_spec.rb \
             spec/controllers/api/v1/accounts/agents_controller_spec.rb \
+            spec/controllers/public/api/v1/inbox \
             spec/listeners/webhook_listener_spec.rb \
             spec/models/inbox_spec.rb \
             spec/models/account_user_spec.rb \
