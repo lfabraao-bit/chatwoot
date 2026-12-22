@@ -64,6 +64,7 @@ class Inbox < ApplicationRecord
   validates :out_of_office_message, length: { maximum: Limits::OUT_OF_OFFICE_MESSAGE_MAX_LENGTH }
   validates :greeting_message, length: { maximum: Limits::GREETING_MESSAGE_MAX_LENGTH }
   validate :ensure_valid_max_assignment_limit
+  before_create :ensure_commercial_plan_capacity
   validate -> { errors.add(:portal_id, :invalid) if portal_id.present? && portal&.account_id != account_id }, if: :will_save_change_to_portal_id?
 
   belongs_to :account
@@ -269,6 +270,15 @@ class Inbox < ApplicationRecord
   end
 
   private
+
+  def ensure_commercial_plan_capacity
+    return if whatsapp_groups_system?
+
+    locked_account = Account.lock.find(account_id)
+    return if Nexuszap::CommercialPlans.inbox_capacity_available?(locked_account, self)
+
+    raise CustomExceptions::Inbox::LimitExceeded.new({})
+  end
 
   def default_name_for_blank_name
     email? ? display_name_from_email : ''

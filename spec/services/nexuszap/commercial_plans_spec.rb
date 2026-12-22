@@ -45,4 +45,63 @@ RSpec.describe Nexuszap::CommercialPlans do
     create(:channel_email, account: account)
     expect(described_class.usage(account)).to include('users' => 1, 'email' => 1, 'whatsapp' => 0)
   end
+
+  describe 'enforcement' do
+    before { described_class.assign!(account, 'essential', addons, admin_id: admin.id) }
+
+    it 'counts administrators and pending members, permits edits and allows another member after removal' do
+      member = create(:account_user, account: account, role: :administrator)
+      expect(account.reload.usage_limits[:agents]).to eq(1)
+      expect { create(:account_user, account: account) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(member.update!(role: :agent)).to be(true)
+      member.destroy!
+      expect { create(:account_user, account: account) }.to change(account.account_users, :count).by(1)
+    end
+
+    it 'allows the included email inbox and blocks another without affecting an unrelated account' do
+      create(:channel_email, account: account)
+      expect { create(:channel_email, account: account) }.to raise_error(CustomExceptions::Inbox::LimitExceeded)
+      expect(account.inboxes.where(channel_type: 'Channel::Email').count).to eq(1)
+      other = create(:account)
+      expect { create_list(:channel_email, 2, account: other) }.to change(other.inboxes, :count).by(2)
+    end
+
+    it 'uses the same WhatsApp quota for different providers' do
+      create(:channel_whatsapp, account: account, provider: 'baileys')
+      expect do
+        create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud')
+      end.to raise_error(CustomExceptions::Inbox::LimitExceeded)
+      expect(described_class.usage(account).fetch('whatsapp')).to eq(1)
+    end
+
+    it 'opens social channel capacity when a social pack is assigned' do
+      expect { create(:channel_instagram, account: account) }.to raise_error(CustomExceptions::Inbox::LimitExceeded)
+      described_class.assign!(account, 'essential', addons.merge('social_packs' => '1'), admin_id: admin.id)
+      expect { create(:channel_instagram, account: account) }.to change(account.inboxes, :count).by(1)
+      expect { create(:channel_instagram, account: account) }.to raise_error(CustomExceptions::Inbox::LimitExceeded)
+    end
+
+    it 'blocks resources excluded by the plan and permits them after an upgrade' do
+      expect { create(:team, account: account) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect { create(:automation_rule, account: account) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(account.reload.api_and_webhooks_enabled?).to be(false)
+
+      described_class.assign!(account, 'team', addons, admin_id: admin.id)
+      expect { create(:team, account: account) }.to change(account.teams, :count).by(1)
+      expect { create(:automation_rule, account: account) }.to change(account.automation_rules, :count).by(1)
+      expect(account.reload.api_and_webhooks_enabled?).to be(true)
+    end
+
+    it 'allows existing resources to be updated after a downgrade and restricts new resources' do
+      described_class.assign!(account, 'professional', addons, admin_id: admin.id)
+      team = create(:team, account: account)
+      rule = create(:automation_rule, account: account)
+      described_class.assign!(account, 'essential', addons, admin_id: admin.id)
+
+      expect(team.update!(description: 'Existing team')).to be(true)
+      expect(rule.update!(active: false)).to be(true)
+      expect { create(:team, account: account) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect { create(:automation_rule, account: account) }.to raise_error(ActiveRecord::RecordInvalid)
+    end
+  end
 end

@@ -8,7 +8,7 @@ module Enterprise::Account::PlanUsageAndLimits # rubocop:disable Metrics/ModuleL
 
   def usage_limits
     {
-      agents: agent_limits.to_i,
+      agents: commercial_agent_limit(agent_limits.to_i),
       inboxes: get_limits(:inboxes).to_i,
       captain: {
         documents: get_captain_limits(:documents),

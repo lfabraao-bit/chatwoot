@@ -31,6 +31,7 @@ class Team < ApplicationRecord
   validates :name,
             presence: { message: ->(*) { I18n.t('errors.validations.presence') } },
             uniqueness: { scope: :account_id }
+  validate -> { Nexuszap::CommercialPlans.validate_capacity(self, 'teams') }, if: :will_save_change_to_account_id?
 
   before_validation do
     self.name = name.gsub(/[[:cntrl:]]/, '').strip.downcase if attribute_present?('name')

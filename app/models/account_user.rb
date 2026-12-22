@@ -47,6 +47,7 @@ class AccountUser < ApplicationRecord
 
   validates :user_id, uniqueness: { scope: :account_id }
   validate :accepts_conversations_or_calls
+  validate -> { Nexuszap::CommercialPlans.validate_capacity(self, 'users') }, if: :will_save_change_to_account_id?
 
   def create_notification_setting
     setting = user.notification_settings.new(account_id: account.id)

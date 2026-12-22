@@ -221,7 +221,9 @@ pt_BR:
     commercial_plans:
       title: "Planos comerciais"
       description: "Gerencie os planos e as franquias de cada empresa."
-      billing_notice: "Catálogo e consulta de consumo. Os bloqueios automáticos e a cobrança serão implementados em seguida."
+      billing_notice: "Os limites de usuários, canais, equipes, automações e integrações se aplicam a empresas com plano atribuído. Armazenamento é monitorado; cobrança ainda pendente."
+      limit_exceeded: "Limite do plano atingido para %{resource}. Solicite um adicional ou uma alteração do plano."
+      integration_unavailable: "A integração por API e webhooks não está incluída no plano atual."
       name: "Nome do plano"
       integrations: "API externa e webhooks"
       save: "Salvar"

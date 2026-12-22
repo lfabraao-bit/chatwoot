@@ -221,7 +221,9 @@ es:
     commercial_plans:
       title: "Planes comerciales"
       description: "Gestiona las suscripciones y capacidades por empresa."
-      billing_notice: "Catálogo y consulta de consumo. Los límites automáticos y la facturación aún están pendientes."
+      billing_notice: "Los límites de usuarios, canales, equipos, automatizaciones e integraciones se aplican a empresas con un plan asignado. Se supervisa el almacenamiento; facturación pendiente."
+      limit_exceeded: "Límite del plan alcanzado para %{resource}. Solicite capacidad adicional o un cambio de plan."
+      integration_unavailable: "La integración por API y webhooks no está incluida en el plan actual."
       name: "Nombre del plan"
       integrations: "API externa y webhooks"
       save: "Guardar"

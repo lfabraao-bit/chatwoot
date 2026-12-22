@@ -76,6 +76,75 @@ module Nexuszap
       limits
     end
 
+    def self.account_limits(account)
+      assigned = assignment(account)
+      return if assigned['plan'].blank?
+
+      effective_limits(assigned)
+    end
+
+    def self.integrations_allowed?(account)
+      key = assignment(account)['plan']
+      key.blank? || catalog.fetch(key).fetch('integrations')
+    end
+
+    def self.channel_field(inbox)
+      return 'whatsapp' if inbox.whatsapp? || inbox.twilio_whatsapp?
+
+      { 'Channel::Email' => 'email', 'Channel::Instagram' => 'instagram', 'Channel::FacebookPage' => 'messenger' }[inbox.channel_type]
+    end
+
+    def self.inbox_capacity_available?(account, inbox)
+      return instagram_capacity_available?(account, inbox.channel.instagram_id) if inbox.instagram_direct?
+      return integrations_allowed?(account) if inbox.channel_type == 'Channel::Api'
+
+      field = channel_field(inbox)
+      field.nil? || capacity_available?(account, field)
+    end
+
+    def self.resource_count(account, field)
+      case field
+      when 'users' then account.account_users.count
+      when 'teams' then account.teams.count
+      when 'automation_rules' then account.automation_rules.count
+      when 'whatsapp'
+        account.inboxes.where(channel_type: 'Channel::Whatsapp').count +
+          account.inboxes.where(channel_type: 'Channel::TwilioSms', channel_id: account.twilio_sms.where(medium: :whatsapp).select(:id)).count
+      when 'email' then account.inboxes.where(channel_type: 'Channel::Email').count
+      when 'instagram' then instagram_ids(account).size
+      when 'messenger' then account.inboxes.where(channel_type: 'Channel::FacebookPage').count
+      end
+    end
+
+    def self.instagram_ids(account)
+      direct = account.instagram_channels.where(id: account.inboxes.where(channel_type: 'Channel::Instagram').select(:channel_id))
+      linked = account.facebook_pages.where(id: account.inboxes.where(channel_type: 'Channel::FacebookPage').select(:channel_id))
+      (direct.pluck(:instagram_id) + linked.where.not(instagram_id: [nil, '']).pluck(:instagram_id)).uniq
+    end
+
+    def self.instagram_capacity_available?(account, instagram_id)
+      limits = account_limits(account)
+      return true unless limits
+
+      ids = instagram_ids(account)
+      ids.include?(instagram_id) || ids.size < limits.fetch('instagram')
+    end
+
+    def self.capacity_available?(account, field)
+      limits = account_limits(account)
+      limits.nil? || resource_count(account, field) < limits.fetch(field)
+    end
+
+    def self.validate_capacity(record, field)
+      return unless record.account_id
+
+      account = Account.lock.find(record.account_id)
+      return if capacity_available?(account, field)
+
+      resource = I18n.t("super_admin.commercial_plans.fields.#{field}")
+      record.errors.add(:base, I18n.t('super_admin.commercial_plans.limit_exceeded', resource: resource))
+    end
+
     def self.usage(account)
       channels = account.inboxes.group(:channel_type).count
       attachment_ids = Attachment.where(account_id: account.id).select(:id)
@@ -83,9 +152,9 @@ module Nexuszap
                                                .joins(:blob).sum('active_storage_blobs.byte_size')
       {
         'users' => account.account_users.count,
-        'whatsapp' => channels.fetch('Channel::Whatsapp', 0),
+        'whatsapp' => resource_count(account, 'whatsapp'),
         'email' => channels.fetch('Channel::Email', 0),
-        'instagram' => channels.fetch('Channel::Instagram', 0),
+        'instagram' => resource_count(account, 'instagram'),
         'messenger' => channels.fetch('Channel::FacebookPage', 0),
         'storage_gb' => storage_bytes.fdiv(1_000_000_000),
         'teams' => account.teams.count,

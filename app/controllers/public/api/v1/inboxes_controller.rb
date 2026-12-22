@@ -1,14 +1,22 @@
 class Public::Api::V1::InboxesController < PublicController
   before_action :set_inbox_channel
+  before_action :ensure_commercial_plan_allows_api, except: :show
   before_action :set_contact_inbox
   before_action :ensure_hmac_verified
   before_action :set_conversation
 
   def show
     @inbox_channel = ::Channel::Api.find_by!(identifier: params[:id])
+    ensure_commercial_plan_allows_api
   end
 
   private
+
+  def ensure_commercial_plan_allows_api
+    return if @inbox_channel.nil? || Nexuszap::CommercialPlans.integrations_allowed?(@inbox_channel.account)
+
+    render json: { error: I18n.t('super_admin.commercial_plans.integration_unavailable') }, status: :forbidden
+  end
 
   def set_inbox_channel
     return if params[:inbox_id].blank?

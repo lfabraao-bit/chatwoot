@@ -221,7 +221,9 @@ en:
     commercial_plans:
       title: "Commercial plans"
       description: "Manage subscription entitlements by company."
-      billing_notice: "Catalog and usage preview. Automatic limits and billing are not yet enabled."
+      billing_notice: "User, channel, team, automation and integration limits apply to assigned accounts. Storage is monitored; billing is pending."
+      limit_exceeded: "Plan limit reached for %{resource}. Request additional capacity or a plan change."
+      integration_unavailable: "API and webhook integration is unavailable on the current plan."
       name: "Plan name"
       integrations: "External API and webhooks"
       save: "Save"

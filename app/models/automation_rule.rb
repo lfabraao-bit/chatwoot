@@ -52,6 +52,7 @@ class AutomationRule < ApplicationRecord
   validate :scheduled_message_params
   validate :interactive_list_params
   validates :account_id, presence: true
+  validate -> { Nexuszap::CommercialPlans.validate_capacity(self, 'automation_rules') }, if: :will_save_change_to_account_id?
   validates :execution_delay, numericality: { only_integer: true, in: EXECUTION_DELAY_RANGE }, allow_nil: true
   validates :execution_delay_trigger, inclusion: { in: EXECUTION_DELAY_TRIGGERS }, allow_nil: true
   validate :execution_delay_supported_conditions
