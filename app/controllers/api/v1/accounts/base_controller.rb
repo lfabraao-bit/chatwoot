@@ -10,7 +10,7 @@ class Api::V1::Accounts::BaseController < Api::BaseController
   private
 
   def validate_token_api_access
-    return if Current.account.api_and_webhooks_enabled?
+    return if Current.account.commercial_api_and_webhooks_enabled?
 
     render json: { error: 'API access is not enabled for this account' }, status: :forbidden
   end

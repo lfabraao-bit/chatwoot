@@ -1,0 +1,57 @@
+<% content_for(:title) { t('super_admin.commercial_plans.manage') } %>
+<div class="space-y-6 pt-6 lg:pt-8">
+  <header>
+    <%= link_to t('super_admin.commercial_plans.title'), super_admin_commercial_plans_path, class: 'text-body-main text-n-brand' %>
+    <h1 class="mt-2 text-heading-1"><%= @account.name %></h1>
+    <p class="text-body-main text-n-slate-11">#<%= @account.id %> · <%= t('super_admin.commercial_plans.manage') %></p>
+  </header>
+  <%= render 'alert', role: 'status' do %>
+    <%= t('super_admin.commercial_plans.billing_notice') %>
+  <% end %>
+  <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
+    <%= render 'card', title: t('super_admin.commercial_plans.manage') do %>
+      <%= form_with url: assignment_super_admin_commercial_plans_path(account_id: @account.id), method: :patch, scope: :assignment, local: true, class: 'space-y-4 p-4' do |f| %>
+        <div>
+          <%= f.label :plan, t('super_admin.commercial_plans.plan'), class: 'text-body-main font-medium' %>
+          <%= f.select :plan, [[t('super_admin.commercial_plans.unassigned'), '']] + @catalog.map { |key, plan| [plan.fetch('name'), key] }, { selected: @assignment['plan'] }, class: 'mt-1 w-full rounded-lg border border-n-weak bg-n-solid-1 px-3 py-2' %>
+        </div>
+        <h3 class="text-heading-3"><%= t('super_admin.commercial_plans.addons') %></h3>
+        <%= f.fields_for :addons do |addons| %>
+          <% Nexuszap::CommercialPlans::ADDONS.each do |field| %>
+            <div class="flex items-center justify-between gap-3">
+              <%= addons.label field, t("super_admin.commercial_plans.addon_fields.#{field}"), class: 'text-body-main' %>
+              <%= addons.number_field field, value: @assignment.fetch('addons').fetch(field), min: 0, max: 999999999, required: true, class: 'w-24 rounded-lg border border-n-weak bg-n-solid-1 px-2 py-1.5' %>
+            </div>
+          <% end %>
+        <% end %>
+        <p class="text-body-main text-n-slate-11"><%= t('super_admin.commercial_plans.social_hint') %></p>
+        <%= render 'button', label: t('super_admin.commercial_plans.save'), submit: f %>
+      <% end %>
+    <% end %>
+    <%= render 'card', title: t('super_admin.commercial_plans.usage') do %>
+      <div class="space-y-3 p-4">
+        <% Nexuszap::CommercialPlans::FIELDS.each do |field| %>
+          <% used = @usage.fetch(field) %>
+          <% limit = @limits&.fetch(field) %>
+          <div class="flex items-center justify-between gap-3 text-body-main">
+            <span><%= t("super_admin.commercial_plans.fields.#{field}") %></span>
+            <span class="tabular-nums <%= 'text-n-ruby-11 font-medium' if limit && used > limit %>"><%= field == 'storage_gb' ? number_with_precision(used, precision: 2) : used %> / <%= limit || '—' %></span>
+          </div>
+        <% end %>
+        <p class="text-body-main text-n-slate-11"><%= t('super_admin.commercial_plans.usage_hint') %></p>
+      </div>
+    <% end %>
+  </div>
+  <% if @assignment['history'].present? %>
+    <%= render 'card', title: t('super_admin.commercial_plans.history') do %>
+      <div class="divide-y divide-n-weak">
+        <% @assignment['history'].reverse_each do |event| %>
+          <div class="p-4 text-body-main">
+            <p><%= event['at'] %> · <%= t('super_admin.commercial_plans.changed_by', id: event.fetch('admin_id')) %></p>
+            <p class="text-n-slate-11"><%= @catalog.dig(event.dig('previous', 'plan'), 'name') || t('super_admin.commercial_plans.unassigned') %> → <%= @catalog.dig(event.dig('current', 'plan'), 'name') || t('super_admin.commercial_plans.unassigned') %></p>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  <% end %>
+</div>

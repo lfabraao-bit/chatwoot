@@ -28,6 +28,7 @@ class Webhook < ApplicationRecord
   validate :inbox_must_belong_to_account
   validates :url, uniqueness: { scope: [:account_id] }, format: URI::DEFAULT_PARSER.make_regexp(%w[http https])
   validate :validate_webhook_subscriptions
+  validate :commercial_plan_allows_webhooks, on: :create
   enum :webhook_type, { account_type: 0, inbox_type: 1 }
 
   ALLOWED_WEBHOOK_EVENTS = %w[conversation_status_changed conversation_updated conversation_created contact_created contact_updated
@@ -42,6 +43,13 @@ class Webhook < ApplicationRecord
   end
 
   private
+
+  def commercial_plan_allows_webhooks
+    return unless account_id
+    return if Nexuszap::CommercialPlans.integrations_allowed?(Account.lock.find(account_id))
+
+    errors.add(:base, I18n.t('super_admin.commercial_plans.integration_unavailable'))
+  end
 
   def inbox_must_belong_to_account
     return if inbox_id.blank? && inbox.blank?

@@ -1,0 +1,53 @@
+<% content_for(:title) { t('super_admin.commercial_plans.title') } %>
+<% fields = Nexuszap::CommercialPlans::FIELDS %>
+<div class="space-y-6 pt-6 lg:pt-8">
+  <header>
+    <h1 class="text-heading-1"><%= t('super_admin.commercial_plans.title') %></h1>
+    <p class="mt-1 text-body-main text-n-slate-11"><%= t('super_admin.commercial_plans.description') %></p>
+  </header>
+  <%= render 'alert', role: 'status' do %>
+    <%= t('super_admin.commercial_plans.billing_notice') %>
+  <% end %>
+  <div class="grid grid-cols-1 gap-4 xl:grid-cols-3">
+    <% @catalog.each do |key, plan| %>
+      <%= render 'card', title: plan.fetch('name') do %>
+        <%= form_with url: catalog_super_admin_commercial_plans_path, method: :patch, scope: :plan, local: true, class: 'space-y-4 p-4' do |f| %>
+          <%= hidden_field_tag :plan_key, key %>
+          <div>
+            <%= f.label :name, t('super_admin.commercial_plans.name'), class: 'text-body-main font-medium' %>
+            <%= f.text_field :name, id: "plan_#{key}_name", value: plan.fetch('name'), required: true, maxlength: 80, class: 'mt-1 w-full rounded-lg border border-n-weak bg-n-solid-1 px-3 py-2' %>
+          </div>
+          <%= f.fields_for :limits do |limits| %>
+            <% fields.each do |field| %>
+              <% id = "plan_#{key}_#{field}" %>
+              <div class="flex items-center justify-between gap-3">
+                <%= limits.label field, t("super_admin.commercial_plans.fields.#{field}"), for: id, class: 'text-body-main' %>
+                <%= limits.number_field field, id: id, value: plan.fetch('limits').fetch(field), min: (field == 'users' ? 1 : 0), max: 999999999, required: true, class: 'w-24 rounded-lg border border-n-weak bg-n-solid-1 px-2 py-1.5' %>
+              </div>
+            <% end %>
+          <% end %>
+          <div class="flex items-center gap-2">
+            <%= f.check_box :integrations, id: "plan_#{key}_integrations", checked: plan.fetch('integrations') %>
+            <%= f.label :integrations, t('super_admin.commercial_plans.integrations'), for: "plan_#{key}_integrations" %>
+          </div>
+          <%= render 'button', label: t('super_admin.commercial_plans.save'), submit: f %>
+        <% end %>
+      <% end %>
+    <% end %>
+  </div>
+  <%= render 'card', title: t('super_admin.commercial_plans.accounts') do %>
+    <div class="divide-y divide-n-weak">
+      <% @accounts.each do |account| %>
+        <% plan = @catalog[Nexuszap::CommercialPlans.assignment(account)['plan']] %>
+        <div class="flex flex-wrap items-center justify-between gap-3 p-4">
+          <div class="min-w-0">
+            <%= link_to account.name, super_admin_account_path(account), class: 'font-medium text-n-slate-12' %>
+            <p class="text-body-main text-n-slate-11">#<%= account.id %> · <%= plan ? plan.fetch('name') : t('super_admin.commercial_plans.unassigned') %></p>
+          </div>
+          <%= render 'button', label: t('super_admin.commercial_plans.manage'), url: assignment_super_admin_commercial_plans_path(account_id: account.id), variant: :secondary %>
+        </div>
+      <% end %>
+    </div>
+    <div class="p-4"><%= paginate @accounts %></div>
+  <% end %>
+</div>

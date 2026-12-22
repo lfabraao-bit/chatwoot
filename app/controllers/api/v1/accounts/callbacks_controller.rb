@@ -39,7 +39,14 @@ class Api::V1::Accounts::CallbacksController < Api::V1::Accounts::BaseController
 
   def sync_page_details(page_access_token, facebook_channel)
     page_details = Facebook::PageDetailsService.new(access_token: page_access_token).perform
-    facebook_channel.update!(page_details.compact)
+    Current.account.with_lock do
+      instagram_id = page_details[:instagram_id]
+      if instagram_id.present? && instagram_id != facebook_channel.instagram_id &&
+         !Nexuszap::CommercialPlans.instagram_capacity_available?(Current.account, instagram_id)
+        page_details.delete(:instagram_id)
+      end
+      facebook_channel.update!(page_details.compact)
+    end
   rescue StandardError => e
     Rails.logger.error "Error in sync_page_details: #{e.message}"
   end

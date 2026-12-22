@@ -11,9 +11,12 @@ class Instagram::UnifiedInboxBuilder
     already_exists = channel.persisted?
     channel.assign_attributes(channel_attributes)
     channel.validate!
-    # Subscribe before writing: a denied subscription must not create a working-looking inbox.
-    channel.subscribe
     ActiveRecord::Base.transaction do
+      unless already_exists || Nexuszap::CommercialPlans.instagram_capacity_available?(Account.lock.find(@account.id), channel.instagram_id)
+        raise CustomExceptions::Inbox::LimitExceeded.new({})
+      end
+      # Subscribe before writing: a denied subscription must not create a working-looking inbox.
+      channel.subscribe
       channel.save!
       @account.inboxes.create!(channel: channel, name: @instagram_account.fetch('username')) unless already_exists
       channel.reauthorized!

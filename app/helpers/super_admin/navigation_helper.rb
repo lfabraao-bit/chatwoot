@@ -63,6 +63,8 @@ module SuperAdmin::NavigationHelper
       { label: t('super_admin.navigation.dashboard'), url: super_admin_root_path, icon: 'i-lucide-layout-dashboard',
         active: current_page?(super_admin_root_path), pinned: true },
       *resource_nav_items,
+      { label: t('super_admin.commercial_plans.title'), url: super_admin_commercial_plans_path, icon: 'i-lucide-credit-card',
+        active: controller_name == 'commercial_plans', group: t('super_admin.navigation.groups.manage') },
       { label: t('super_admin.navigation.settings'), url: super_admin_settings_path, icon: 'i-lucide-settings', active: settings_open?,
         pinned: true, group: instance },
       { label: t('super_admin.navigation.monitor'), url: super_admin_instance_status_path, icon: 'i-lucide-activity', active: monitor_open?,

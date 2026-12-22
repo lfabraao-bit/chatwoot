@@ -218,6 +218,42 @@ en:
       avg_customer_waiting_time: Avg customer waiting time
       resolution_count: Resolution Count
   super_admin:
+    commercial_plans:
+      title: "Commercial plans"
+      description: "Manage subscription entitlements by company."
+      billing_notice: "User, channel, team, automation and integration limits apply to assigned accounts. Storage is monitored; billing is pending."
+      limit_exceeded: "Plan limit reached for %{resource}. Request additional capacity or a plan change."
+      integration_unavailable: "API and webhook integration is unavailable on the current plan."
+      name: "Plan name"
+      integrations: "External API and webhooks"
+      save: "Save"
+      accounts: "Companies"
+      unassigned: "Unassigned"
+      manage: "Manage plan"
+      plan: "Plan"
+      addons: "Additional capacity"
+      social_hint: "Social packs are available for the Essential plan only."
+      usage: "Usage / plan limits"
+      usage_hint: "Storage counts files attached to conversations. Backup copies are excluded."
+      history: "Assignment history"
+      changed_by: "Administrator #%{id}"
+      saved: "Commercial plan saved."
+      invalid_input: "Check the plan and enter valid quantities."
+      fields:
+        users: "Users"
+        whatsapp: "WhatsApp numbers"
+        email: "Email inboxes"
+        instagram: "Instagram accounts"
+        messenger: "Messenger pages"
+        storage_gb: "Storage (GB)"
+        teams: "Teams"
+        automation_rules: "Automation rules"
+      addon_fields:
+        users: "Extra users"
+        whatsapp: "Extra WhatsApp numbers"
+        email: "Extra email inboxes"
+        storage_packs: "Extra storage (5 GB each)"
+        social_packs: "Social packs"
     instance_status:
       whatsapp_connector:
         label: 'WhatsApp (native) connector'
