@@ -33,7 +33,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd 'pg_isready -U postgres'
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -54,6 +54,7 @@ jobs:
           git config user.name "NexusZap integration check"
           git config user.email "integration@nexuszap.invalid"
           cp db/schema.rb /tmp/nexuszap-base-schema.rb
+          git ls-tree -r --name-only HEAD db/migrate | cut -d/ -f3 | cut -d_ -f1 > /tmp/nexuszap-base-migrations.txt
           git fetch --no-tags https://github.com/fazer-ai/chatwoot.git refs/tags/v4.21.0-fazer-ai.166
           test "$(git rev-parse FETCH_HEAD)" = bef15c474b25acb7c1f3f4a04c3e86fc37113ffd
           git merge --no-commit --no-ff FETCH_HEAD || python3 scripts/nexuszap/resolve_fazer_421.py
@@ -84,6 +85,13 @@ jobs:
         run: |
           bundle exec rails db:create
           SCHEMA=/tmp/nexuszap-base-schema.rb bundle exec rails db:schema:load
+          bundle exec rails runner - <<'RUBY'
+          baseline = File.read('/tmp/nexuszap-base-migrations.txt').split
+          schema_migration = ActiveRecord::Base.connection_pool.schema_migration
+          (schema_migration.versions - baseline).each do |version|
+            schema_migration.delete_version(version)
+          end
+          RUBY
           bundle exec rails db:migrate
       - name: Run NexusZap plan regression
         run: |
