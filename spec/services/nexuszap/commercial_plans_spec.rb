@@ -67,9 +67,9 @@ RSpec.describe Nexuszap::CommercialPlans do
     end
 
     it 'uses the same WhatsApp quota for different providers' do
-      create(:channel_whatsapp, account: account, provider: 'baileys')
+      create(:channel_whatsapp, account: account, provider: 'baileys', validate_provider_config: false, sync_templates: false)
       expect do
-        create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud')
+        create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false)
       end.to raise_error(CustomExceptions::Inbox::LimitExceeded)
       expect(described_class.usage(account).fetch('whatsapp')).to eq(1)
     end
