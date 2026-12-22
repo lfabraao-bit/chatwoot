@@ -1,0 +1,60 @@
+name: NexusZap commercial plan tests
+
+on:
+  push:
+    branches:
+      - codex/nexuszap-plan-management
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  commercial-plans:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RAILS_ENV: test
+      POSTGRES_HOST: localhost
+      REDIS_URL: redis://localhost:6379
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:alpine
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          bundler-cache: true
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libvips42t64 ffmpeg
+      - name: Use Community Edition
+        run: rm -rf enterprise spec/enterprise
+      - name: Prepare test database
+        run: bundle exec rails db:create db:schema:load
+      - name: Run commercial plan specs
+        run: |
+          bundle exec rspec \
+            spec/services/nexuszap/commercial_plans_spec.rb \
+            spec/requests/super_admin/commercial_plans_spec.rb
