@@ -6,36 +6,125 @@ on:
       - codex/nexuszap-update-4.21.0
     paths:
       - .github/workflows/nexuszap-update-preflight.yml
+      - scripts/nexuszap/resolve_fazer_421.py
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: nexuszap-update-421
+  cancel-in-progress: false
+
 jobs:
   merge-check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 60
+    env:
+      RAILS_ENV: test
+      POSTGRES_HOST: localhost
+      REDIS_URL: redis://localhost:6379
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Combine pinned Fazer.ai release without publishing
+      - name: Combine pinned release and preserve reviewed customizations
         shell: bash
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/codex/nexuszap-update-4.21.0
           git config user.name "NexusZap integration check"
           git config user.email "integration@nexuszap.invalid"
+          cp db/schema.rb /tmp/nexuszap-base-schema.rb
           git fetch --no-tags https://github.com/fazer-ai/chatwoot.git refs/tags/v4.21.0-fazer-ai.166
           test "$(git rev-parse FETCH_HEAD)" = bef15c474b25acb7c1f3f4a04c3e86fc37113ffd
-          git merge --no-commit --no-ff FETCH_HEAD || {
-            echo "UNMERGED_FILES"
-            git diff --name-only --diff-filter=U
-            echo "CONFLICT_DIFF"
-            git diff --cc
-            exit 1
-          }
-          git diff --check --cached
-          echo "MERGE_CHECK_OK"
-          git diff --stat --cached | tail -1
+          git merge --no-commit --no-ff FETCH_HEAD || python3 scripts/nexuszap/resolve_fazer_421.py
+          test -z "$(git diff --name-only --diff-filter=U)"
+          git diff --cached --check
+          if test -f .git/MERGE_HEAD; then
+            git commit -m "chore: merge Fazer.ai 4.21.0 preserving NexusZap customizations"
+          fi
+          git merge-base --is-ancestor bef15c474b25acb7c1f3f4a04c3e86fc37113ffd HEAD
+          git merge-base --is-ancestor 2561943bd4f0c586473a44998ff033af25aaa354 HEAD
+          git diff --stat bef15c474b25acb7c1f3f4a04c3e86fc37113ffd HEAD
+      - uses: ruby/setup-ruby@v1
+        with:
+          bundler-cache: true
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libvips42t64 ffmpeg
+      - name: Use Community Edition
+        run: rm -rf enterprise spec/enterprise
+      - name: Migrate isolated empty database from previous schema
+        run: |
+          bundle exec rails db:create
+          SCHEMA=/tmp/nexuszap-base-schema.rb bundle exec rails db:schema:load
+          bundle exec rails db:migrate
+      - name: Run NexusZap plan regression
+        run: |
+          bundle exec rspec \
+            spec/services/nexuszap/commercial_plans_spec.rb \
+            spec/requests/super_admin/commercial_plans_spec.rb \
+            spec/requests/nexuszap/commercial_plan_limits_spec.rb
+      - name: Run affected native backend specs
+        run: |
+          bundle exec rspec \
+            spec/builders/agent_builder_spec.rb \
+            spec/controllers/api/v1/accounts/agents_controller_spec.rb \
+            spec/listeners/webhook_listener_spec.rb \
+            spec/models/inbox_spec.rb \
+            spec/models/account_user_spec.rb \
+            spec/models/team_spec.rb \
+            spec/models/automation_rule_spec.rb \
+            spec/models/webhook_spec.rb
+      - name: Validate compact sidebar
+        run: |
+          pnpm exec eslint app/javascript/dashboard/components-next/sidebar/Sidebar.vue
+          pnpm test app/javascript/dashboard/components-next/sidebar/specs
+      - name: Build frontend assets
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: pnpm exec vite build
+      - name: Build custom EasyPanel image without deployment
+        run: docker build --file docker/Dockerfile --tag nexuszap-validation:4.21.0 .
+      - name: Retain candidate patch and revision for review
+        if: always()
+        run: |
+          mkdir -p tmp/nexuszap-validation
+          if git merge-base --is-ancestor bef15c474b25acb7c1f3f4a04c3e86fc37113ffd HEAD; then
+            git rev-parse HEAD > tmp/nexuszap-validation/candidate-sha.txt
+            git rev-parse HEAD^{tree} > tmp/nexuszap-validation/candidate-tree.txt
+            git diff --binary bef15c474b25acb7c1f3f4a04c3e86fc37113ffd HEAD > tmp/nexuszap-validation/candidate-from-fazer-421.patch
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nexuszap-421-validation
+          path: tmp/nexuszap-validation/
+          retention-days: 7
+          if-no-files-found: warn
