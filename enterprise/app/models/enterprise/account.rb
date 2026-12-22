@@ -90,7 +90,6 @@ module Enterprise::Account
   end
 
   def api_and_webhooks_enabled?
-    return false unless super
     return true unless ChatwootApp.chatwoot_cloud?
 
     feature_enabled?('api_and_webhooks')

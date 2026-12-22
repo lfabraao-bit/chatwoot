@@ -119,7 +119,7 @@ class Api::V1::AccountsController < Api::BaseController
   end
 
   def validate_token_api_access
-    return if @account.api_and_webhooks_enabled?
+    return if @account.commercial_api_and_webhooks_enabled?
 
     render json: { error: 'API access is not enabled for this account' }, status: :forbidden
   end

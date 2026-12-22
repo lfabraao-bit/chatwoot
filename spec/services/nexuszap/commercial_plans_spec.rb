@@ -51,7 +51,7 @@ RSpec.describe Nexuszap::CommercialPlans do
 
     it 'counts administrators and pending members, permits edits and allows another member after removal' do
       member = create(:account_user, account: account, role: :administrator)
-      expect(account.reload.usage_limits[:agents]).to eq(1)
+      expect(account.reload.commercial_agent_limit(account.usage_limits[:agents])).to eq(1)
       expect { create(:account_user, account: account) }.to raise_error(ActiveRecord::RecordInvalid)
       expect(member.update!(role: :agent)).to be(true)
       member.destroy!
@@ -84,12 +84,12 @@ RSpec.describe Nexuszap::CommercialPlans do
     it 'blocks resources excluded by the plan and permits them after an upgrade' do
       expect { create(:team, account: account) }.to raise_error(ActiveRecord::RecordInvalid)
       expect { create(:automation_rule, account: account) }.to raise_error(ActiveRecord::RecordInvalid)
-      expect(account.reload.api_and_webhooks_enabled?).to be(false)
+      expect(account.reload.commercial_api_and_webhooks_enabled?).to be(false)
 
       described_class.assign!(account, 'team', addons, admin_id: admin.id)
       expect { create(:team, account: account) }.to change(account.teams, :count).by(1)
       expect { create(:automation_rule, account: account) }.to change(account.automation_rules, :count).by(1)
-      expect(account.reload.api_and_webhooks_enabled?).to be(true)
+      expect(account.reload.commercial_api_and_webhooks_enabled?).to be(true)
     end
 
     it 'allows existing resources to be updated after a downgrade and restricts new resources' do

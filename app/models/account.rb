@@ -193,18 +193,22 @@ class Account < ApplicationRecord # rubocop:disable Metrics/ClassLength
 
   def usage_limits
     {
-      agents: commercial_agent_limit(ChatwootApp.max_limit.to_i),
+      agents: ChatwootApp.max_limit.to_i,
       inboxes: ChatwootApp.max_limit.to_i
     }
   end
 
   def api_and_webhooks_enabled?
-    Nexuszap::CommercialPlans.integrations_allowed?(self)
+    true
   end
 
   def commercial_agent_limit(native_limit)
     limit = Nexuszap::CommercialPlans.account_limits(self)&.fetch('users')
     limit ? [native_limit, limit].min : native_limit
+  end
+
+  def commercial_api_and_webhooks_enabled?
+    api_and_webhooks_enabled? && Nexuszap::CommercialPlans.integrations_allowed?(self)
   end
 
   def enforce_mfa?

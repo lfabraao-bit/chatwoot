@@ -109,7 +109,7 @@ class Api::V1::Accounts::AgentsController < Api::V1::Accounts::BaseController
   end
 
   def available_agent_count
-    Current.account.usage_limits[:agents] - Current.account.account_users.count
+    Current.account.commercial_agent_limit(Current.account.usage_limits[:agents]) - Current.account.account_users.count
   end
 
   def delete_user_record(agent)
