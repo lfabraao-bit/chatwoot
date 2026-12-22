@@ -1,0 +1,41 @@
+name: NexusZap update preflight
+
+on:
+  push:
+    branches:
+      - codex/nexuszap-update-4.21.0
+    paths:
+      - .github/workflows/nexuszap-update-preflight.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  merge-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Combine pinned Fazer.ai release without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/codex/nexuszap-update-4.21.0
+          git config user.name "NexusZap integration check"
+          git config user.email "integration@nexuszap.invalid"
+          git fetch --no-tags https://github.com/fazer-ai/chatwoot.git refs/tags/v4.21.0-fazer-ai.166
+          test "$(git rev-parse FETCH_HEAD)" = bef15c474b25acb7c1f3f4a04c3e86fc37113ffd
+          git merge --no-commit --no-ff FETCH_HEAD || {
+            echo "UNMERGED_FILES"
+            git diff --name-only --diff-filter=U
+            echo "CONFLICT_DIFF"
+            git diff --cc
+            exit 1
+          }
+          git diff --check --cached
+          echo "MERGE_CHECK_OK"
+          git diff --stat --cached | tail -1
