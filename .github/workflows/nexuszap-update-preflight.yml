@@ -76,7 +76,9 @@ jobs:
           git diff --cached --check
           saved_commit=$(printf '%s\n' 'chore: merge validated Fazer.ai 4.21.0 preserving NexusZap customizations' | git commit-tree "$actual_tree" -p "$GITHUB_SHA" -p bef15c474b25acb7c1f3f4a04c3e86fc37113ffd)
           git merge-base --is-ancestor 2561943bd4f0c586473a44998ff033af25aaa354 "$saved_commit"
-          git -c http.https://github.com/.extraheader="AUTHORIZATION: bearer $GH_TOKEN" push origin "$saved_commit":refs/heads/codex/nexuszap-update-4.21.0
+          basic_auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$basic_auth"
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $basic_auth" push origin "$saved_commit":refs/heads/codex/nexuszap-update-4.21.0
           echo "Saved validated merge: $saved_commit"
           echo "Validated tree: $actual_tree"
           echo "Only the isolated update branch was changed. No deployment was requested."
