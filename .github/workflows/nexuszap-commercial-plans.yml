@@ -64,3 +64,30 @@ jobs:
             spec/controllers/api/v1/accounts/whatsapp/session_providers_controller_spec.rb \
             spec/models/concerns/account_whatsapp_providers_spec.rb \
             spec/services/whatsapp/session/registry_spec.rb
+
+  publish-official-image:
+    if: github.ref == 'refs/heads/codex/nexuszap-official-only'
+    needs: commercial-plans
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build immutable revision
+        run: |
+          docker build --file docker/Dockerfile \
+            --label "org.opencontainers.image.source=https://github.com/lfabraao-bit/chatwoot" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "ghcr.io/lfabraao-bit/nexuszap-official:${GITHUB_SHA}" .
+      - name: Publish official-only candidate
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          trap 'docker logout ghcr.io' EXIT
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "ghcr.io/lfabraao-bit/nexuszap-official:${GITHUB_SHA}"
