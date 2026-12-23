@@ -79,6 +79,8 @@ class Whatsapp::Session::ProviderDescriptor < Data.define(
   # can be created: `native` needs a connector deployed, and a backend that has not
   # shipped yet cannot serve anything.
   def available?
+    return false if session? && Whatsapp::Session::Registry.official_only?
+
     return false unless served?
     return false if backend_class.nil?
     return connector_enabled? if key == 'native'

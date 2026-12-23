@@ -206,7 +206,14 @@ module Whatsapp::Session::Registry # rubocop:disable Metrics/ModuleLength
     # Whether the frozen providers are still offered when standing up a new inbox. They
     # are frozen, not withdrawn: existing inboxes keep working either way, and this is
     # what the deprecation flips when it starts.
+    # A dedicated official-only installation may never create a session inbox.
+    def official_only?
+      ENV.fetch('NEXUSZAP_OFFICIAL_ONLY', 'false') == 'true'
+    end
+
     def legacy_creatable?
+      return false if official_only?
+
       ActiveModel::Type::Boolean.new.cast(ENV.fetch('WHATSAPP_LEGACY_PROVIDERS_CREATABLE', true))
     end
 

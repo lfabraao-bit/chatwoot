@@ -46,6 +46,25 @@ RSpec.describe Whatsapp::Session::ChannelExtension do
   end
 
   describe 'validation' do
+    it 'rejects every unofficial provider when the instance is official-only' do
+      with_modified_env NEXUSZAP_OFFICIAL_ONLY: 'true', WHATSAPP_LEGACY_PROVIDERS_CREATABLE: 'true', WHATSAPP_CONNECTOR_ENABLED: 'true' do
+        %w[baileys zapi native uazapi].each do |provider|
+          channel = build(:channel_whatsapp, account: account, provider: provider, provider_config: {})
+          channel.define_singleton_method(:validate_provider_config) { nil }
+          expect(channel).not_to be_valid
+          expect(channel.errors[:provider]).to be_present
+        end
+      end
+    end
+
+    it 'keeps the official cloud channel available in official-only mode' do
+      with_modified_env NEXUSZAP_OFFICIAL_ONLY: 'true' do
+        channel = build(:channel_whatsapp, account: account, provider: 'whatsapp_cloud', provider_config: {})
+        channel.define_singleton_method(:validate_provider_config) { nil }
+        expect(channel.valid?).to be(true)
+      end
+    end
+
     it 'refuses a session provider the installation turned off' do
       channel = build(:channel_whatsapp, account: account, provider: 'native', provider_config: {})
 

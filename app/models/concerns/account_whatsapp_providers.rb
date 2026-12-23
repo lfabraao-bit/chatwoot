@@ -36,6 +36,8 @@ module AccountWhatsappProviders
   end
 
   def whatsapp_session_provider_enabled?(provider)
+    return false if Whatsapp::Session::Registry.official_only?
+
     case provider.to_s
     when 'native' then !whatsapp_native_disabled
     when 'uazapi' then !whatsapp_uazapi_disabled

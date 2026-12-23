@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - codex/nexuszap-plan-management
+      - codex/nexuszap-official-only
   workflow_dispatch:
 
 permissions:
@@ -58,4 +59,8 @@ jobs:
           bundle exec rspec \
             spec/services/nexuszap/commercial_plans_spec.rb \
             spec/requests/super_admin/commercial_plans_spec.rb \
-            spec/requests/nexuszap/commercial_plan_limits_spec.rb
+            spec/requests/nexuszap/commercial_plan_limits_spec.rb \
+            spec/services/whatsapp/session/channel_extension_spec.rb \
+            spec/controllers/api/v1/accounts/whatsapp/session_providers_controller_spec.rb \
+            spec/models/concerns/account_whatsapp_providers_spec.rb \
+            spec/services/whatsapp/session/registry_spec.rb

@@ -31,6 +31,13 @@ RSpec.describe 'WhatsApp Session Providers API', type: :request do
         response.parsed_body['payload']
       end
 
+      it 'offers no creatable session providers when the installation is official-only' do
+        with_modified_env NEXUSZAP_OFFICIAL_ONLY: 'true', WHATSAPP_LEGACY_PROVIDERS_CREATABLE: 'true', WHATSAPP_CONNECTOR_ENABLED: 'true' do
+          expect(payload.pluck('key')).to contain_exactly('native', 'uazapi', 'baileys', 'zapi')
+          expect(payload.pluck('creatable')).to all(be(false))
+        end
+      end
+
       it 'describes every session provider and no cloud one' do
         expect(payload.pluck('key')).to contain_exactly('native', 'uazapi', 'baileys', 'zapi')
       end
