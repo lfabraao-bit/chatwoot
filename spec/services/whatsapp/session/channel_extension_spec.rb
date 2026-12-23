@@ -59,9 +59,12 @@ RSpec.describe Whatsapp::Session::ChannelExtension do
 
     it 'keeps the official cloud channel available in official-only mode' do
       with_modified_env NEXUSZAP_OFFICIAL_ONLY: 'true' do
-        channel = build(:channel_whatsapp, account: account, provider: 'whatsapp_cloud', provider_config: {})
-        channel.define_singleton_method(:validate_provider_config) { nil }
-        expect(channel.valid?).to be(true)
+        [{ 'app_secret' => 'fake-app-secret-for-test' }, { 'source' => 'embedded_signup' }].each do |config|
+          channel = build(:channel_whatsapp, account: account, provider: 'whatsapp_cloud', provider_config: config)
+          # Bypass only the external credential check; retain the real app-secret validation.
+          channel.define_singleton_method(:validate_provider_config) { nil }
+          expect(channel.valid?).to be(true), channel.errors.full_messages.join(', ')
+        end
       end
     end
 
