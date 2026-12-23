@@ -3,8 +3,8 @@
 #
 # A number leaving is heard by every member inbox whose session is up, and its own session may be
 # down at that moment. So whichever inbox delivers the departure, the row it marks is the one of
-# the inbox that number belongs to: that row is what Whatsapp::Groups::GroupAudience reads to decide
-# who still sees the group. Marking is idempotent, so the same event heard by two inboxes changes
+# the inbox that number belongs to: that row is what decides whether the inbox's replica can still
+# answer the group (Whatsapp::Groups::Replicas.reply_open?). Marking is idempotent, so the same event heard by two inboxes changes
 # the row once (ContactInbox#mark_group_left!). A departure only ever takes access away.
 #
 # A return gives access back, so only the number's own connection is taken at its word: its own add
@@ -38,8 +38,12 @@ module Whatsapp::Groups::AccountNumbers
     parties.map { |phone, lid| [phone.presence || known[lid_from(lid)], lid] }
   end
 
-  # A departure is taken on any member's word.
-  def mark_left(rows)
+  # A departure is taken on any member's word. In a group filed in replicas
+  # (Whatsapp::Groups::Replicas) each inbox tracks only its own number, from what its own connector
+  # hears, so only the hearing inbox's row is marked.
+  def mark_left(rows, hearing_inbox: nil)
+    own_only = hearing_inbox && rows.first && Whatsapp::Groups::Replicas.group?(rows.first.contact)
+    rows = rows.select { |row| row.inbox_id == hearing_inbox.id } if own_only
     rows.each(&:mark_group_left!)
   end
 

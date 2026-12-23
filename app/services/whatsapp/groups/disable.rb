@@ -1,28 +1,39 @@
-# Turns a WhatsApp group off in one inbox: agents who see it only through that inbox stop seeing it
-# (GroupAudience), and the other inboxes do not change. Nothing is resolved and the conversation
-# stays where it is, in the account's system inbox. Off in the last inbox, the conversation is seen
-# by administrators only, with the composer replaced by a notice, and nothing the group sends is
-# kept until it is turned on again (Whatsapp::Groups::Admission.kept?).
+# Turns a WhatsApp group off in one inbox: that inbox's replica stays, read only, with a notice in
+# place of the composer (Whatsapp::Groups::ReplyNotice), and the other inboxes do not change.
+# Nothing is resolved. Off in the last inbox, nothing the group sends is kept until it is turned on
+# again (Whatsapp::Groups::Admission.kept?).
 class Whatsapp::Groups::Disable
   attr_reader :contact_inbox
 
   # `contact_inbox` is the group contact's row in the inbox the group is turned off in.
-  def initialize(contact_inbox:)
+  # `contact_id`, when given, is the group the membership must still belong to when the switch is
+  # written: a membership a contact merge moved meanwhile is left alone.
+  def initialize(contact_inbox:, contact_id: nil)
     @contact_inbox = contact_inbox
+    @contact_id = contact_id
   end
 
   def perform
-    turned_off = self.class.run(contact_inbox.contact) do
-      contact_inbox.reload
-      next [] unless contact_inbox.group_enabled?
+    group_contact = contact_inbox.contact
+    turned_off = self.class.run(group_contact) do
+      # The row's lock, which a contact merge waits on.
+      ContactInbox.transaction do
+        contact_inbox.lock!
+        next [] unless contact_inbox.group_enabled?
+        next [] if @contact_id && contact_inbox.contact_id != @contact_id
 
-      # Stamped so an inbox showing new groups on its own does not turn it back on (Whatsapp::Groups::AutoShow).
-      contact_inbox.update!(group_enabled: false, group_hidden_at: Time.current)
-      [contact_inbox.inbox_id]
+        # Stamped so an inbox showing new groups on its own does not turn it back on (Whatsapp::Groups::AutoShow).
+        contact_inbox.update!(group_enabled: false, group_hidden_at: Time.current)
+        [contact_inbox.inbox_id]
+      end
     end
-    Whatsapp::Groups::AudienceChange.new(group_contact: contact_inbox.contact, turned_off: turned_off).perform
+    @changed = turned_off.any?
+    Whatsapp::Groups::AudienceChange.new(group_contact: group_contact, turned_off: turned_off).perform
     contact_inbox
   end
+
+  # True when this call turned the group off.
+  def changed? = @changed == true
 
   # Turns the group off in every inbox at once.
   def self.everywhere(group_contact)
@@ -45,14 +56,23 @@ class Whatsapp::Groups::Disable
     end
   end
 
-  # Asked of the conversation policy, which knows teams and custom roles.
+  # Asked of the conversation policy, which knows teams and custom roles. A conversation the system
+  # inbox keeps is asked of the group's v3 audience (Whatsapp::Groups::UpgradeRestore::Audience), and
+  # only while the system inbox still holds the group: once the group moved to replicas, that
+  # conversation is kept untouched for a rollback (#1134).
   def self.release_unseen_assignees(group_contact)
-    group_contact.conversations.group_type_group.where.not(assignee_id: nil).find_each do |conversation|
+    conversations = group_contact.conversations.group_type_group.where.not(assignee_id: nil)
+    if Whatsapp::Groups::Replicas.moved?(group_contact)
+      conversations = conversations.where.not(inbox_id: Whatsapp::Groups::UpgradeRestore::Audience.system_inbox_ids)
+    end
+    conversations.includes(:inbox).find_each do |conversation|
       conversation.update!(assignee_id: nil) unless sees?(conversation.assignee, conversation)
     end
   end
 
   def self.sees?(user, conversation)
+    return Whatsapp::Groups::UpgradeRestore::Audience.sees?(user, conversation) if Whatsapp::Groups::SystemInbox.system?(conversation.inbox)
+
     account_user = AccountUser.find_by(account_id: conversation.account_id, user_id: user.id)
     return false if account_user.nil?
 

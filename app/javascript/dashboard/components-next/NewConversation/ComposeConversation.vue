@@ -257,11 +257,8 @@ const createGroup = async ({ inboxId, subject, participants }) => {
 // here with a non-empty list — see splitAttachmentsForChannel.
 // Chained rather than fired together, so the attachments arrive in the order they were
 // picked: WhatsApp orders by arrival, and a Promise.all reorders them for the contact.
-// A WhatsApp group's conversation is kept in the account's system inbox, so it comes back
-// under another inbox than the one picked: each file then names the picked inbox's number, as
-// the first one does on the server. Each send is awaited, and how many were refused is returned.
-const sendFollowUpFiles = async (conversation, followUpFiles, inboxId) => {
-  const sendAsInboxId = conversation.inbox_id !== inboxId ? inboxId : undefined;
+// Each send is awaited, and how many were refused is returned.
+const sendFollowUpFiles = async (conversation, followUpFiles) => {
   let failed = 0;
   // eslint-disable-next-line no-restricted-syntax
   for (const file of followUpFiles) {
@@ -271,12 +268,14 @@ const sendFollowUpFiles = async (conversation, followUpFiles, inboxId) => {
         'sendMessageWithData',
         createPendingMessage({
           conversationId: conversation.id,
+          // A canned response's file is already a blob and has no local file to upload.
           files: [
-            directUploadsEnabled.value ? file.blobSignedId : file.resource.file,
+            directUploadsEnabled.value && file.blobSignedId
+              ? file.blobSignedId
+              : (file.resource.file ?? file.blobSignedId),
           ],
           message: '',
           private: false,
-          sendAsInboxId,
         })
       );
     } catch {
@@ -297,7 +296,7 @@ const createConversation = async ({
       isFromWhatsApp,
     });
     const failed = followUpFiles.length
-      ? await sendFollowUpFiles(data, followUpFiles, payload.inboxId)
+      ? await sendFollowUpFiles(data, followUpFiles)
       : 0;
     const action = {
       type: 'link',

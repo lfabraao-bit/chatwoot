@@ -69,7 +69,10 @@ class Whatsapp::Session::Inbound::Handlers::Base
     admission = group_admission
     return own if admission&.system_row.nil?
 
-    group_messages(admission, source_id)
+    # A message filed in this inbox's replica while the group was held by the system inbox stays
+    # there, and its edits and revokes still find it.
+    group = group_messages(admission, source_id)
+    group.exists? ? group : own
   end
 
   def group_messages(admission, source_id)

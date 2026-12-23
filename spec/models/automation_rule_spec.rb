@@ -637,4 +637,118 @@ RSpec.describe AutomationRule do
       expect(rule.pending_executions.pending.count).to eq(1)
     end
   end
+
+  # The API accepts `contains`/`does_not_contain` on the inbox since #1121, and the editor shows them as
+  # equal_to/not_equal_to: stored as those since the system inbox went (#1138).
+  describe 'inbox operator aliases' do
+    let(:account) { create(:account) }
+    let(:inbox) { create(:inbox, account: account) }
+
+    def condition(operator)
+      { 'attribute_key' => 'inbox_id', 'filter_operator' => operator, 'values' => [inbox.id], 'query_operator' => nil }
+    end
+
+    def custom_inbox_id = condition('does_not_contain').merge('custom_attribute_type' => 'conversation_attribute')
+
+    it 'stores them as the operators the editor shows, and leaves a custom attribute called inbox_id alone' do
+      rule = create(:automation_rule, account: account, event_name: 'conversation_created',
+                                      conditions: [condition('contains').merge('query_operator' => 'and'), custom_inbox_id],
+                                      actions: [{ 'action_name' => 'add_label', 'action_params' => ['x'] }])
+
+      expect(rule.reload.conditions.pluck('filter_operator')).to eq(%w[equal_to does_not_contain])
+    end
+
+    # An older web process can still write the alias while a deploy rolls out.
+    it 'reads an alias stored by another writer as the operator, and evaluates the rule' do
+      rule = create(:automation_rule, account: account, event_name: 'conversation_created', conditions: [condition('equal_to')],
+                                      actions: [{ 'action_name' => 'add_label', 'action_params' => ['x'] }])
+      rule.update_column(:conditions, [condition('contains')]) # rubocop:disable Rails/SkipsModelValidations
+
+      expect(rule.reload.conditions.first['filter_operator']).to eq('equal_to')
+      expect(AutomationRules::ConditionValidationService.new(rule).perform).to be(true)
+    end
+
+    it 'does not discard armed waits when a client sends the alias of what is stored' do
+      rule = create(:automation_rule, account: account, event_name: 'conversation_updated', execution_delay: 60,
+                                      conditions: [condition('not_equal_to')], actions: [{ 'action_name' => 'add_label', 'action_params' => ['x'] }])
+      AutomationRulePendingExecution.schedule(rule: rule, conversation: create(:conversation, account: account, status: :pending))
+
+      rule.update!(conditions: [condition('does_not_contain')])
+
+      expect(rule.reload.conditions.first['filter_operator']).to eq('not_equal_to')
+      expect(rule.pending_executions.pending.count).to eq(1)
+    end
+
+    # #1142: the alias is what is stored, and a save writes the operator it stands for.
+    it 'does not discard armed waits when only the name of a rule stored with an alias changes' do
+      rule = create(:automation_rule, account: account, event_name: 'conversation_updated', execution_delay: 60,
+                                      conditions: [condition('equal_to')], actions: [{ 'action_name' => 'add_label', 'action_params' => ['x'] }])
+      rule.update_column(:conditions, [condition('contains')]) # rubocop:disable Rails/SkipsModelValidations
+      AutomationRulePendingExecution.schedule(rule: rule, conversation: create(:conversation, account: account, status: :pending))
+
+      described_class.find(rule.id).update!(name: 'Outro nome')
+
+      expect(rule.reload.name).to eq('Outro nome')
+      expect(rule.read_attribute(:conditions).first['filter_operator']).to eq('equal_to')
+      expect(rule.pending_executions.pending.count).to eq(1)
+    end
+  end
+
+  describe 'whatsapp template action validation' do
+    let(:account) { create(:account) }
+    let(:whatsapp_inbox) { create(:channel_whatsapp, account: account, sync_templates: false, validate_provider_config: false).inbox }
+    let(:template_params) do
+      { inbox_id: whatsapp_inbox.id, content: 'Hello',
+        template_params: { name: 'ticket_status_updated', language: 'en', processed_params: { body: { name: 'Ana', ticket_id: '42' } } } }
+    end
+    let(:rule) { rule_with(template_params[:template_params]) }
+
+    def rule_with(template)
+      build(:automation_rule, account: account,
+                              actions: [{ action_name: 'send_whatsapp_template', action_params: [template_params.merge(template_params: template)] }])
+    end
+
+    it 'accepts a template from a WhatsApp inbox of the account' do
+      expect(rule).to be_valid
+    end
+
+    it 'rejects an inbox that is not a WhatsApp inbox of the account' do
+      template_params[:inbox_id] = create(:inbox, account: account).id
+
+      expect(rule).not_to be_valid
+      expect(rule.errors[:actions]).to include('WhatsApp template actions need a WhatsApp inbox, a template and its message.')
+    end
+
+    it 'still deactivates a saved rule after its WhatsApp inbox is deleted' do
+      rule.save!
+      whatsapp_inbox.delete
+
+      expect(rule.reload.update(active: false)).to be(true)
+    end
+
+    it 'rejects a template that is not approved in the inbox for that language' do
+      expect(rule_with(name: 'ticket_status_updated', language: 'fr', processed_params: { body: { name: 'Ana', ticket_id: '42' } })).not_to be_valid
+    end
+
+    it 'rejects missing, empty or malformed values for the template variables' do
+      expect(rule_with(name: 'ticket_status_updated', language: 'en')).not_to be_valid
+      expect(rule_with(name: 'ticket_status_updated', language: 'en', processed_params: { body: { name: 'Ana', ticket_id: '' } })).not_to be_valid
+      expect(rule_with(name: 'ticket_status_updated', language: 'en', processed_params: { body: %w[Ana 42] })).not_to be_valid
+    end
+
+    it 'requires the header values the template needs' do
+      whatsapp_inbox.channel.update!(message_templates: [
+                                       { 'name' => 'promo', 'language' => 'en', 'status' => 'APPROVED',
+                                         'components' => [{ 'type' => 'HEADER', 'format' => 'IMAGE' }] },
+                                       { 'name' => 'notice', 'language' => 'en', 'status' => 'APPROVED',
+                                         'components' => [{ 'type' => 'HEADER', 'format' => 'TEXT', 'text' => 'Hi {{1}}' }] }
+                                     ])
+
+      expect(rule_with(name: 'promo', language: 'en', processed_params: { header: { media_type: 'image' } })).not_to be_valid
+      expect(rule_with(name: 'promo', language: 'en',
+                       processed_params: { header: { media_url: 'https://example.com/a.png', media_type: 'image' } })).to be_valid
+      expect(rule_with(name: 'notice', language: 'en', processed_params: {})).not_to be_valid
+      expect(rule_with(name: 'notice', language: 'en', processed_params: { header: { '1' => 'Ana' } })).to be_valid
+    end
+  end
 end

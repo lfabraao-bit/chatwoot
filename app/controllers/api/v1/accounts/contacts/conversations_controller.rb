@@ -18,6 +18,7 @@ class Api::V1::Accounts::Contacts::ConversationsController < Api::V1::Accounts::
     conversations = Current.account.conversations.includes(
       :assignee, :contact, :taggings, :contact_inbox
     ).preload(
+      :conversation_participants,
       inbox: :channel,
       ai_assignee: { avatar_attachment: [:blob] }
     ).where(contact_id: @contact.id)
@@ -39,9 +40,19 @@ class Api::V1::Accounts::Contacts::ConversationsController < Api::V1::Accounts::
     comparison = direction == :older ? '<' : '>'
     order = direction == :older ? :desc : :asc
 
-    permitted_conversations
+    history_of(conversation)
       .where("(conversations.created_at, conversations.id) #{comparison} (?, ?)", conversation.created_at, conversation.id)
       .order(created_at: order, id: order)
       .first
+  end
+
+  # A WhatsApp group replica's history is its own inbox's: the group's replicas in the other inboxes are
+  # the same group through another number (Whatsapp::Groups::Replicas), not earlier conversations of it.
+  # The stored marker keeps that true for existing replicas after groups are switched off.
+  def history_of(conversation)
+    return permitted_conversations unless Whatsapp::Groups::Replicas.conversation?(conversation) ||
+                                          Whatsapp::Groups::Consolidation.group_replica?(conversation)
+
+    permitted_conversations.where(inbox_id: conversation.inbox_id)
   end
 end

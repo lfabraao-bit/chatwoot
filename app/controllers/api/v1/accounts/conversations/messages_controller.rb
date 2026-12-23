@@ -9,9 +9,6 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
   end
 
   def create
-    # The send_as path exists only for a pick.
-    return render json: { error: I18n.t('errors.whatsapp.send_as_not_allowed') }, status: :unprocessable_entity if send_as_route_without_pick?
-
     user = Current.user || @resource
     mb = Messages::MessageBuilder.new(user, @conversation, params)
     @message = mb.perform
@@ -43,8 +40,10 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
       # coverage reads it (Whatsapp::Session::Inbound::Coverage).
       # The split-reply tag too, so the text that waits for this part sees it deleted and goes
       # (Whatsapp::SplitReplyOrder).
+      # The origin of a row the move to replicas copied too: a rollback writes the deletion back on it.
       deleted_attributes = message.content_attributes.slice('forwarded_message_id', Whatsapp::Groups::Admission::DELIVERED_BY,
-                                                            Whatsapp::SplitReplyOrder::KEY)
+                                                            Whatsapp::SplitReplyOrder::KEY,
+                                                            Whatsapp::Groups::ReplicaMigration::Copier::MIGRATED_FROM)
                                   .merge(deleted: true, pending_source_id: message.pending_source_id).compact
       message.update!(content: I18n.t('conversations.messages.deleted'), content_type: :text, content_attributes: deleted_attributes)
       message.attachments.destroy_all
@@ -57,7 +56,7 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
     return if message.blank?
     return head :unprocessable_entity unless claim_message_for_retry
 
-    Whatsapp::Groups::SendAsReplyJob.for(message).perform_later(message.id)
+    ::SendReplyJob.perform_later(message.id)
   rescue StandardError => e
     render_rescued_error(e)
   end
@@ -65,11 +64,9 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
   # Asks the provider for the file of a history message that arrived without it. The
   # answer comes later, as an update of the message, or as the bubble saying the file is
   # no longer available.
-  # Not in a WhatsApp group, whose conversation is kept in the account's system inbox: the history
-  # it would read belongs to one member's phone.
   def fetch_media
     history_media = Whatsapp::Session::HistoryMedia
-    return head :unprocessable_entity unless @conversation.inbox.channel.try(:session_provider?) && history_media.pending?(message)
+    return head :unprocessable_entity unless history_media.consent_inbox(message)&.channel.try(:session_provider?) && history_media.pending?(message)
 
     history_media.enqueue(message)
     head :accepted
@@ -120,19 +117,22 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
   private
 
   # A message already on WhatsApp is edited or revoked in its group, which a membership holding
-  # no group id cannot name (Whatsapp::Groups::SendAs.group_id). A WhatsApp conversation, or a
-  # group's, kept in the system inbox, whose channel is not WhatsApp's.
+  # no group id cannot name (Whatsapp::Groups::SendAs.group_id).
   def check_group_address!
     return if message.source_id.blank?
-    return unless Whatsapp::Groups::SendAs.group_thread?(@conversation) || @conversation.inbox.channel.is_a?(Channel::Whatsapp)
+    return unless @conversation.inbox.channel.is_a?(Channel::Whatsapp)
+    return render json: { error: I18n.t('errors.whatsapp.group_replica_read_only') }, status: :unprocessable_entity if replica_read_only?
 
     Whatsapp::Groups::SendAs.ensure_group_address!(@conversation)
   rescue Whatsapp::Groups::SendAs::UnknownGroup => e
     render json: { error: e.message }, status: :unprocessable_entity
   end
 
-  def send_as_route_without_pick?
-    params[:send_as_route].present? && params[:send_as_inbox_id].blank?
+  # A WhatsApp group replica (Whatsapp::Groups::Replicas) whose inbox no longer answers there changes
+  # nothing on WhatsApp either: no edit, no revoke.
+  def replica_read_only?
+    Whatsapp::Groups::Replicas.conversation?(@conversation) &&
+      (@conversation.contact.blocked? || !Whatsapp::Groups::Replicas.reply_open?(@conversation))
   end
 
   def translation_provider
@@ -149,7 +149,7 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
   end
 
   def message_finder
-    @message_finder ||= MessageFinder.new(@conversation, params)
+    @message_finder ||= MessageFinder.new(@conversation, params, user_context: pundit_user)
   end
 
   # A retry clears the failure, not what the message is. A pending contact-info request keeps the marker
@@ -159,17 +159,15 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
   # a transcript would strip a quote the agent wrote in the thread's shape.
   # split_reply: a retried audio is still a part of its reply, and the text after it waits for it
   # (Whatsapp::SplitReplyOrder).
-  RETRY_KEPT_CONTENT_ATTRIBUTES = %w[forwarded_message_id to_emails cc_emails bcc_emails email email_quote_appended
-                                     split_reply].freeze
+  # `group_migrated_from`: the system row a WhatsApp group reply moved to a replica came from, which a
+  # rollback of the move gives the send back to (Whatsapp::Groups::ReplicaMigration::Rollback, #1142).
+  RETRY_KEPT_CONTENT_ATTRIBUTES = %W[forwarded_message_id to_emails cc_emails bcc_emails email email_quote_appended
+                                     split_reply #{Whatsapp::Groups::ReplicaMigration::Copier::MIGRATED_FROM}].freeze
 
   def retry_content_attributes
     return message.content_attributes if message.content_attributes.dig('whatsapp_contact_info', 'type') == 'request'
 
-    kept = message.content_attributes.slice(*RETRY_KEPT_CONTENT_ATTRIBUTES)
-    # Whoever retries a group send answers for it at send time (Whatsapp::Groups::SendAs.still_allowed?).
-    return kept unless Whatsapp::Groups::SendAs.group_thread?(@conversation) && Current.user.is_a?(User)
-
-    kept.merge(Whatsapp::Groups::SendAs.queued_by(Current.user))
+    message.content_attributes.slice(*RETRY_KEPT_CONTENT_ATTRIBUTES)
   end
 
   def permitted_params
@@ -180,12 +178,10 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
     message.translations.present? && message.translations[permitted_params[:target_language]].present?
   end
 
-  # Through the number that sent the message: in a group, kept in the account's system inbox, that
-  # is the number the message names (Whatsapp::Groups::SendAs.sending_channel).
   def delete_message_on_channel
-    return unless Whatsapp::Groups::SendAs.sending_channel(message).respond_to?(:delete_message)
+    return unless @conversation.inbox.channel.respond_to?(:delete_message)
 
-    Whatsapp::Groups::SendAsDeleteJob.for(message).perform_later(message.id)
+    ::Messages::DeleteOnChannelJob.perform_later(message.id)
   end
 
   # One claim, not two. Both halves used to run in sequence and the first flipped the very status
@@ -213,7 +209,6 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
     # An API or web widget inbox owns its source_id: it is the caller's own reference, and the
     # reply job there is an email notification rather than a channel send. On a provider channel
     # a stale id instead makes Base::SendOnChannelService treat the message as already sent.
-    # A WhatsApp group's system inbox is neither (Inbox#api?).
     retry_attributes[:source_id] = nil unless @conversation.inbox.api? || @conversation.inbox.web_widget?
     message.update!(retry_attributes)
     return unless retry_attributes.key?(:source_id) && previous_source_id.present?
@@ -221,14 +216,11 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
     Rails.logger.info "Cleared older source ID #{previous_source_id} for message #{message.id}"
   end
 
-  # Through the number that sent the message, which in a group is the number the message names
-  # (Whatsapp::Groups::SendAs).
   def edit_message_on_channel(new_content, original_content)
-    channel = Whatsapp::Groups::SendAs.sending_channel(message)
-    return unless channel.respond_to?(:edit_message)
+    return unless @conversation.inbox.channel.respond_to?(:edit_message)
     return if message.source_id.blank?
 
-    channel.edit_message(message, new_content, conversation: @conversation)
+    @conversation.inbox.channel.edit_message(message, new_content, conversation: @conversation)
   rescue StandardError => e
     Rails.logger.error "Failed to edit message on channel: #{e.message}"
     was_already_edited = message.previous_content != original_content

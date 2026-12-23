@@ -285,7 +285,7 @@ RSpec.describe 'Conversation Messages API', type: :request do
                  as: :json
 
             expect(response).to have_http_status(:unprocessable_entity)
-            expect(response.parsed_body['error']).to eq('Message type is not supported')
+            expect(response.parsed_body['error']).to eq("Invalid message_type \"#{message_type}\". Use one of: outgoing, incoming.")
             expect(conversation.messages.count).to eq(0)
           end
         end
@@ -416,187 +416,58 @@ RSpec.describe 'Conversation Messages API', type: :request do
   # A WhatsApp group's conversation is kept in the account's system inbox, which has no number:
   # every outgoing message names the real inbox it leaves through (Whatsapp::Groups::SendAs).
   # Which number that is is decided here, by the server, from what the sender may use.
-  describe 'sending in a WhatsApp group through a member inbox' do
+  # Since #1138 a WhatsApp group is answered in its replica of each inbox, through that inbox's own
+  # number. The conversation the upgrade keeps in the system inbox is seen by nobody, so nothing is
+  # written there through the API, and no request names another number to send through.
+  describe 'sending in a WhatsApp group' do
     let(:inbox_x) do
-      create(:channel_whatsapp, account: account, provider: 'baileys', validate_provider_config: false, sync_templates: false).inbox
-    end
-    let(:inbox_y) do
       create(:channel_whatsapp, account: account, provider: 'baileys', validate_provider_config: false, sync_templates: false).inbox
     end
     let(:agent) { create(:user, account: account, role: :agent) }
     let(:admin) { create(:user, account: account, role: :administrator) }
     let(:group_contact) { create(:contact, account: account, identifier: ['120363000000000012', 'g.us'].join('@'), group_type: :group) }
+    let(:row_x) { create(:contact_inbox, contact: group_contact, inbox: inbox_x, source_id: '120363000000000012', group_enabled: true) }
+    let(:replica) { create(:conversation, account: account, inbox: inbox_x, contact: group_contact, contact_inbox: row_x, group_type: :group) }
     let(:system_row) { Whatsapp::Groups::SystemInbox.row_for!(group_contact) }
-    let(:conversation) do
+    let(:kept) do
       create(:conversation, account: account, inbox: system_row.inbox, contact: group_contact, contact_inbox: system_row, group_type: :group)
     end
-    let(:url) { "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages" }
 
     around { |example| with_modified_env(WHATSAPP_GROUPS_ENABLED: 'true') { example.run } }
 
-    before do
-      [inbox_x, inbox_y].each do |inbox|
-        create(:contact_inbox, contact: group_contact, inbox: inbox, source_id: '120363000000000012', group_enabled: true)
-      end
-      create(:inbox_member, user: agent, inbox: inbox_x)
-    end
+    before { create(:inbox_member, user: agent, inbox: inbox_x) }
 
-    def sent_through(inbox, **attrs)
-      create(:message, { conversation: conversation, inbox: conversation.inbox, account: account, message_type: :outgoing,
-                         content: 'oi', sender: admin, sent_via_inbox_id: inbox.id }.merge(attrs))
-    end
+    def messages_url(conversation) = "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages"
 
-    it 'records the inbox picked by an agent of it' do
-      create(:inbox_member, user: agent, inbox: inbox_y)
+    it "sends a reply in the replica through the replica's own inbox, whatever number the request names" do
+      other = create(:channel_whatsapp, account: account, provider: 'baileys', validate_provider_config: false, sync_templates: false).inbox
+      create(:inbox_member, user: agent, inbox: other)
 
-      post url, params: { content: 'oi', send_as_inbox_id: inbox_y.id }, headers: agent.create_new_auth_token, as: :json
+      post messages_url(replica), params: { content: 'oi', send_as_inbox_id: other.id }, headers: agent.create_new_auth_token, as: :json
 
       expect(response).to have_http_status(:success)
-      expect(conversation.messages.last.sent_via_inbox_id).to eq(inbox_y.id)
-      expect(response.parsed_body['sent_via_inbox_id']).to eq(inbox_y.id)
-      # Its own job class: a worker that ignores the sender cannot take it.
-      expect(Whatsapp::Groups::SendAsReplyJob).to have_been_enqueued.with(conversation.messages.last.id)
+      expect(replica.messages.last).to have_attributes(inbox_id: inbox_x.id, sent_via_inbox_id: nil)
+      expect(SendReplyJob).to have_been_enqueued.with(replica.messages.last.id)
     end
 
-    it 'sends through the one number an agent has, with no pick' do
-      post url, params: { content: 'oi' }, headers: agent.create_new_auth_token, as: :json
+    it 'writes nothing in the conversation the upgrade keeps in the system inbox, for an administrator either' do
+      kept
 
-      expect(response).to have_http_status(:success)
-      expect(conversation.messages.last.sent_via_inbox_id).to eq(inbox_x.id)
+      expect do
+        post messages_url(kept), params: { content: 'oi' }, headers: admin.create_new_auth_token, as: :json
+      end.not_to change(Message, :count)
+      expect(response).to have_http_status(:not_found)
     end
 
-    it 'refuses a sender with two numbers and no pick, storing nothing' do
-      create(:inbox_member, user: agent, inbox: inbox_y)
+    it 'has no send-as paths any more' do
+      message = create(:message, conversation: replica, inbox: inbox_x, account: account, message_type: :outgoing, content: 'oi', sender: agent)
 
-      post url, params: { content: 'oi' }, headers: agent.create_new_auth_token, as: :json
-
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(conversation.messages.count).to eq(0)
-    end
-
-    # The delete revokes through that number.
-    it 'refuses a delete of a reply sent through an inbox the agent is not a member of' do
-      sent = sent_through(inbox_y, source_id: 'SENTAS5')
-
-      delete "#{url}/#{sent.id}", headers: agent.create_new_auth_token, as: :json
-
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(sent.reload.content).to eq('oi')
-    end
-
-    it 'takes the pick on the send_as path too' do
-      create(:inbox_member, user: agent, inbox: inbox_y)
-
-      post "#{url}/send_as", params: { content: 'oi', send_as_inbox_id: inbox_y.id }, headers: agent.create_new_auth_token, as: :json
-
-      expect(response).to have_http_status(:success)
-      expect(conversation.messages.last.sent_via_inbox_id).to eq(inbox_y.id)
-    end
-
-    it 'refuses the send_as path for a pick the agent lacks, creating nothing' do
-      post "#{url}/send_as", params: { content: 'oi', send_as_inbox_id: inbox_y.id }, headers: agent.create_new_auth_token, as: :json
-
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(conversation.messages.count).to eq(0)
-    end
-
-    it 'retries a group reply on its own path' do
-      create(:inbox_member, user: agent, inbox: inbox_y)
-      failed = sent_through(inbox_y, status: :failed)
-      clear_enqueued_jobs
-
-      post "#{url}/#{failed.id}/retry_send_as", headers: agent.create_new_auth_token, as: :json
-
-      expect(response).to have_http_status(:success)
-      expect(Whatsapp::Groups::SendAsReplyJob).to have_been_enqueued.with(failed.id)
-    end
-
-    it 'revokes a deleted group reply through its own job class, on its own path' do
-      create(:inbox_member, user: agent, inbox: inbox_y)
-      sent = sent_through(inbox_y, source_id: 'SENTAS6')
-
-      delete "#{url}/#{sent.id}/send_as", headers: agent.create_new_auth_token, as: :json
-
-      expect(Whatsapp::Groups::SendAsDeleteJob).to have_been_enqueued.with(sent.id)
-    end
-
-    it 'refuses an inbox the agent has no access to, and stores nothing' do
-      post url, params: { content: 'oi', send_as_inbox_id: inbox_y.id, sent_via_inbox_id: inbox_y.id },
-                headers: agent.create_new_auth_token, as: :json
-
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(conversation.messages.count).to eq(0)
-    end
-
-    # A retry sends through that number again, so it takes the access the first send took.
-    it 'refuses a retry through an inbox by an agent who has no access to it' do
-      failed = sent_through(inbox_y, status: :failed)
-      allow(SendReplyJob).to receive(:perform_later)
-
-      post "#{url}/#{failed.id}/retry", headers: agent.create_new_auth_token, as: :json
-
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(SendReplyJob).not_to have_received(:perform_later)
-      expect(failed.reload).to be_failed
-    end
-
-    # The edit goes out through that number too, so it takes the same access.
-    it 'refuses an edit of a reply sent through an inbox the agent is not a member of, keeping the text' do
-      sent = sent_through(inbox_y, source_id: 'SENTAS3')
-
-      patch "#{url}/#{sent.id}/edit_content", params: { content: 'ola' }, headers: agent.create_new_auth_token, as: :json
-
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(sent.reload.content).to eq('oi')
-    end
-
-    # A membership an API request made before only the provider could, under a phone.
-    it 'refuses an edit and a delete in a group its membership names no id for, keeping the message' do
-      sent = sent_through(inbox_x, source_id: 'SENTAS11')
-      system_row.update_columns(source_id: '5511977776666') # rubocop:disable Rails/SkipsModelValidations
-
-      patch "#{url}/#{sent.id}/edit_content", params: { content: 'ola' }, headers: agent.create_new_auth_token, as: :json
-
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body['error']).to eq(I18n.t('errors.whatsapp.group_address_unknown'))
-
-      delete "#{url}/#{sent.id}", headers: agent.create_new_auth_token, as: :json
-
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(sent.reload).to have_attributes(content: 'oi', is_edited: be_falsey)
-    end
-
-    # The same group contact in an API inbox has no WhatsApp destination to name.
-    it 'edits a message of the group contact in a conversation outside WhatsApp' do
-      api_inbox = create(:channel_api, account: account).inbox
-      create(:inbox_member, user: agent, inbox: api_inbox)
-      api_row = create(:contact_inbox, contact: group_contact, inbox: api_inbox, source_id: SecureRandom.uuid)
-      api_conversation = create(:conversation, account: account, inbox: api_inbox, contact: group_contact, contact_inbox: api_row)
-      sent = create(:message, conversation: api_conversation, inbox: api_inbox, account: account, message_type: :outgoing,
-                              content: 'oi', source_id: 'API1')
-
-      patch "/api/v1/accounts/#{account.id}/conversations/#{api_conversation.display_id}/messages/#{sent.id}/edit_content",
-            params: { content: 'ola' }, headers: agent.create_new_auth_token, as: :json
-
-      expect(response).to have_http_status(:success)
-      expect(sent.reload.content).to eq('ola')
-    end
-
-    it 'refuses an edit once the inbox it was sent through is gone' do
-      create(:inbox_member, user: agent, inbox: inbox_y)
-      sent = sent_through(inbox_y, source_id: 'SENTAS4')
-      sent.update_columns(sent_via_inbox_id: inbox_y.id + 1000) # rubocop:disable Rails/SkipsModelValidations
-
-      patch "#{url}/#{sent.id}/edit_content", params: { content: 'ola' }, headers: agent.create_new_auth_token, as: :json
-
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(sent.reload.content).to eq('oi')
-    end
-
-    it 'ignores a client that writes the column directly' do
-      post url, params: { content: 'oi', sent_via_inbox_id: inbox_y.id }, headers: agent.create_new_auth_token, as: :json
-
-      expect(conversation.messages.last.sent_via_inbox_id).to eq(inbox_x.id)
+      post "#{messages_url(replica)}/send_as", params: { content: 'oi' }, headers: agent.create_new_auth_token, as: :json
+      expect(response).to have_http_status(:not_found)
+      post "#{messages_url(replica)}/#{message.id}/retry_send_as", headers: agent.create_new_auth_token, as: :json
+      expect(response).to have_http_status(:not_found)
+      delete "#{messages_url(replica)}/#{message.id}/send_as", headers: agent.create_new_auth_token, as: :json
+      expect(response).to have_http_status(:not_found)
     end
   end
 
@@ -639,6 +510,68 @@ RSpec.describe 'Conversation Messages API', type: :request do
         expect(response).to have_http_status(:service_unavailable)
         expect(response.headers['Retry-After']).to match(/\A[1-9]\d*\z/)
         expect(response.parsed_body['error']).to eq(I18n.t('errors.database.query_canceled'))
+      end
+
+      it 'renders the sender of each message' do
+        agent_bot = create(:agent_bot, account: account)
+        contact_message = create(:message, account: account, conversation: conversation, sender: conversation.contact)
+        agent_message = create(:message, account: account, conversation: conversation, message_type: :outgoing, sender: agent)
+        bot_message = create(:message, account: account, conversation: conversation, message_type: :outgoing, sender: agent_bot)
+        create(:message, :with_attachment, account: account, inbox: conversation.inbox, conversation: conversation)
+
+        get "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages", headers: agent.create_new_auth_token, as: :json
+
+        expect(response).to conform_schema(200)
+        senders = response.parsed_body['payload'].to_h { |message| [message['id'], message['sender'].values_at('type', 'id')] }
+        expect(senders).to include(contact_message.id => ['contact', conversation.contact_id], agent_message.id => ['user', agent.id],
+                                   bot_message.id => ['agent_bot', agent_bot.id])
+      end
+
+      it 'renders the availability of an agent sender from the account user' do
+        agent.account_users.find_by!(account: account).update!(availability: :busy, auto_offline: false)
+        agent_message = create(:message, account: account, conversation: conversation, message_type: :outgoing, sender: agent)
+
+        get "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages", headers: agent.create_new_auth_token, as: :json
+
+        sender = response.parsed_body['payload'].find { |message| message['id'] == agent_message.id }['sender']
+        expect(sender['availability_status']).to eq('busy')
+      end
+
+      it 'renders the conversation contact in the header when the contact sent a message on the page' do
+        create(:message, account: account, conversation: conversation, sender: conversation.contact)
+
+        get "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages", headers: agent.create_new_auth_token, as: :json
+
+        expect(response.parsed_body['meta']['contact']).to eq(conversation.contact.reload.push_event_data.as_json)
+      end
+
+      it 'renders the conversation contact in the header when only an agent sent a message on the page' do
+        create(:message, account: account, conversation: conversation, message_type: :outgoing, sender: agent)
+
+        get "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages", headers: agent.create_new_auth_token, as: :json
+
+        expect(response.parsed_body['meta']['contact']).to eq(conversation.contact.reload.push_event_data.as_json)
+      end
+
+      it 'runs the same number of statements for a page with 2 and with 5 attachments' do
+        headers = agent.create_new_auth_token
+        2.times { create(:message, :with_attachment, account: account, inbox: conversation.inbox, conversation: conversation) }
+        for_two = statement_count(headers, 2)
+
+        3.times { create(:message, :with_attachment, account: account, inbox: conversation.inbox, conversation: conversation) }
+        for_five = statement_count(headers, 5)
+
+        expect(for_five).to eq(for_two)
+      end
+
+      def statement_count(headers, attachment_count)
+        statements = []
+        callback = ->(_name, _start, _finish, _id, payload) { statements << payload[:sql] unless payload[:name].in?(%w[SCHEMA TRANSACTION]) }
+        ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') do
+          get "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages", headers: headers, as: :json
+        end
+        expect(response.parsed_body['payload'].sum { |message| message['attachments'].to_a.size }).to eq(attachment_count)
+        statements.size
       end
     end
   end
@@ -1295,6 +1228,22 @@ RSpec.describe 'Conversation Messages API', type: :request do
       end.to have_enqueued_job(Whatsapp::Session::MediaFetchJob).with(message, pending_media, anything, anything)
 
       expect(response).to have_http_status(:accepted)
+    end
+
+    # Nobody opens a conversation of the system inbox since #1138, so nothing is fetched from it.
+    it 'fetches nothing for a group history file kept in the system inbox' do
+      system_inbox = Whatsapp::Groups::SystemInbox.for!(account)
+      group = create(:conversation, account: account, inbox: system_inbox, group_type: :group)
+      kept = create(:message, conversation: group, inbox: system_inbox, account: account, source_id: 'HIST2',
+                              content_attributes: { 'history_media' => true, 'pending_media' => pending_media,
+                                                    Whatsapp::Groups::Admission::DELIVERED_BY => channel.inbox.id })
+
+      expect do
+        post "/api/v1/accounts/#{account.id}/conversations/#{group.display_id}/messages/#{kept.id}/fetch_media", headers: admin.create_new_auth_token,
+                                                                                                                 as: :json
+      end.not_to have_enqueued_job(Whatsapp::Session::MediaFetchJob)
+
+      expect(response).to have_http_status(:not_found)
     end
 
     it 'refuses a message that is not a missing history file' do

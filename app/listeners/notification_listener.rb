@@ -3,7 +3,7 @@ class NotificationListener < BaseListener
     conversation, account = extract_conversation_and_account(event)
     return if conversation.pending?
 
-    conversation.audience_members.each do |agent|
+    conversation.inbox.members.each do |agent|
       NotificationBuilder.new(
         notification_type: 'conversation_creation',
         user: agent,
@@ -17,7 +17,7 @@ class NotificationListener < BaseListener
     conversation, account = extract_conversation_and_account(event)
     return if conversation.pending?
 
-    conversation.audience_members.each do |agent|
+    conversation.inbox.members.each do |agent|
       NotificationBuilder.new(
         notification_type: 'conversation_creation',
         user: agent,
@@ -38,6 +38,7 @@ class NotificationListener < BaseListener
     return if assignee.blank?
     return if event.data[:notifiable_assignee_change].blank?
     return if conversation.pending?
+    return if event.data[:changed_attributes][:assignee_id].last != assignee.id
 
     NotificationBuilder.new(
       notification_type: 'conversation_assignment',

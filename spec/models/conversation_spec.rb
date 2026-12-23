@@ -831,7 +831,8 @@ RSpec.describe Conversation do
           assignee: conversation.assigned_entity&.push_event_data,
           assignee_type: conversation.assignee_type,
           team: conversation.team&.push_event_data,
-          hmac_verified: conversation.contact_inbox.hmac_verified
+          hmac_verified: conversation.contact_inbox.hmac_verified,
+          participant_ids: []
         },
         id: conversation.display_id,
         messages: [],
@@ -898,6 +899,13 @@ RSpec.describe Conversation do
 
       expect(conversation.assignee).to eq(agent)
       expect(conversation.ai_assignee).to be_nil
+    end
+
+    it 'starts open, not pending, when created with a human assignee' do
+      agent = create(:user, account: bot_inbox.inbox.account)
+      conversation = create(:conversation, inbox: bot_inbox.inbox, assignee: agent)
+
+      expect(conversation.status).to eq('open')
     end
 
     context 'with campaigns' do
@@ -969,6 +977,13 @@ RSpec.describe Conversation do
     it 'does not set agent bot ownership' do
       expect(conversation.ai_assignee).to be_nil
     end
+
+    it 'starts open when created with a human assignee' do
+      agent = create(:user, account: inbox.account)
+      conversation = create(:conversation, inbox: hook.inbox, assignee: agent)
+
+      expect(conversation.status).to eq('open')
+    end
   end
 
   describe '#delete conversation' do
@@ -998,7 +1013,6 @@ RSpec.describe Conversation do
           id: conversation.id,
           account_id: conversation.account_id,
           inbox_id: conversation.inbox_id,
-          inbox_ids: [conversation.inbox_id],
           assignee_id: conversation.assignee_id,
           team_id: conversation.team_id,
           cached_label_list: conversation.cached_label_list

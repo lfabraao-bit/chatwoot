@@ -6,7 +6,11 @@ class Whatsapp::IncomingMessageBaseService # rubocop:disable Metrics/ClassLength
   include ::Whatsapp::IncomingMessageIdentifierHelper
   include ::Whatsapp::IncomingContactMessageHandler
 
-  pattr_initialize [:inbox!, :params!, :outgoing_echo, { locked_sender_id: nil }]
+  class ConversationRequiresLockError < StandardError; end
+
+  # existing_conversation_only: set when the job runs without the per-contact mutex. A new conversation
+  # could then race the lock holder's not-yet-committed one, so creating it is left to a locked retry.
+  pattr_initialize [:inbox!, :params!, :outgoing_echo, { locked_sender_id: nil, existing_conversation_only: false }]
 
   def perform
     processed_params
@@ -271,6 +275,8 @@ class Whatsapp::IncomingMessageBaseService # rubocop:disable Metrics/ClassLength
     @conversation = conversation_for_reaction || conversation_by_inbox_config
     return backfill_first_touch_attribution if @conversation
 
+    raise_conversation_requires_lock! if existing_conversation_only
+
     @conversation = ::Conversation.create!(conversation_params)
   end
 
@@ -321,6 +327,11 @@ class Whatsapp::IncomingMessageBaseService # rubocop:disable Metrics/ClassLength
     else
       conversations.where.not(status: :resolved).last
     end
+  end
+
+  # The source-id key this attempt took is cleared by process_messages' ensure, so the retry can process the message again.
+  def raise_conversation_requires_lock!
+    raise ConversationRequiresLockError, "Conversation for #{messages_data.first[:id]} needs the sender lock"
   end
 
   def attach_files
@@ -380,16 +391,35 @@ class Whatsapp::IncomingMessageBaseService # rubocop:disable Metrics/ClassLength
     referral = normalize_cloud_referral(message)
     content_attrs[:referral] = referral if referral.present?
 
-    flow_response = message.dig(:interactive, :nfm_reply)
-    if flow_response.present?
-      content_attrs[:whatsapp_flow_response] = {
-        name: flow_response[:name],
-        body: flow_response[:body],
-        response_json: parse_flow_response_json(flow_response[:response_json])
-      }.compact
-    end
+    content_attrs[:button_reply] = button_reply_attributes(message)
+    content_attrs[:whatsapp_flow_response] = flow_response_attributes(message)
+    content_attrs.compact
+  end
 
-    content_attrs
+  def flow_response_attributes(message)
+    flow_response = message.dig(:interactive, :nfm_reply)
+    return if flow_response.blank?
+
+    {
+      name: flow_response[:name],
+      body: flow_response[:body],
+      response_json: parse_flow_response_json(flow_response[:response_json])
+    }.compact
+  end
+
+  # A tap on a button arrives with the title, which becomes the text, and an id the title alone
+  # cannot recover: the template quick reply's payload (the title itself when the template defines
+  # none), or the id of an interactive button or list row. A bot needs the id to tell a tap from
+  # a customer typing the same word.
+  def button_reply_attributes(message)
+    button = message[:button]
+    return { type: 'template_button', id: button[:payload], title: button[:text] }.compact if button.present?
+
+    reply = message.dig(:interactive, :button_reply)
+    return { type: 'interactive_button', id: reply[:id], title: reply[:title] }.compact if reply.present?
+
+    row = message.dig(:interactive, :list_reply)
+    { type: 'list_row', id: row[:id], title: row[:title] }.compact if row.present?
   end
 
   def update_contact_with_profile_name(contact_params)

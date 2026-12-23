@@ -5,6 +5,9 @@ require 'rails_helper'
 # inbox (Whatsapp::Groups::Admission). Groups the inbox already listed when the option was turned on
 # stay as they were.
 describe Whatsapp::Groups::AutoShow do
+  # The path of a group the system inbox still holds, which the upgrade's hourly run moves (#1138).
+  include_context 'with groups filed as the system inbox release did'
+
   let(:account) { create(:account) }
   let(:token) { 'valid_token' }
   let(:first_channel) { baileys_channel('+5511900000001', 'https://first.baileys.test') }

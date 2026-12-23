@@ -1,11 +1,14 @@
 <script setup>
-import { computed, reactive, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { groupNumberOrder } from './helpers/groupNumberOrder';
 import Message from './Message.vue';
 import CampaignMessage from './CampaignMessage.vue';
+import UnverifiedLinkPrompt from 'dashboard/components-next/Conversation/UnverifiedLinkPrompt.vue';
 import { MESSAGE_TYPES } from './constants.js';
 import { useCamelCase } from 'dashboard/composables/useTransformKeys';
-import { useMapGetter } from 'dashboard/composables/store.js';
+import { useMapGetter, useStore } from 'dashboard/composables/store.js';
+import { sendAsReplicaId } from 'dashboard/helper/groupConsolidation';
+import { isConsolidatedChat } from 'dashboard/store/modules/conversations/groupConsolidation';
 import MessageApi from 'dashboard/api/inbox/message.js';
 
 /**
@@ -66,6 +69,19 @@ const allMessages = computed(() => {
   });
 });
 
+const store = useStore();
+const currentChat = useMapGetter('getSelectedChat');
+
+// In a WhatsApp group's consolidated view every replica's number reacts as itself: the agent's own
+// reaction, the one a click toggles, is the one of the replica reactions go through
+// (sendAsReplicaId). Null outside such a view.
+const reactingReplicaId = computed(() => {
+  const chat = currentChat.value;
+  if (!isConsolidatedChat(store.state.conversations, chat)) return null;
+  const replicas = chat.consolidatedReplicas || [];
+  return replicas.length > 1 ? sendAsReplicaId(chat, replicas) : null;
+});
+
 const reactionsByMessageId = computed(() => {
   // Keep only the latest reaction per (originalMessage, sender) and drop
   // entries flagged as deleted or with empty content.
@@ -98,16 +114,56 @@ const reactionsByMessageId = computed(() => {
   // Build a sourceId → id lookup so reactions that only carry
   // `inReplyToExternalId` (WhatsApp echo/phone-originated) can still resolve
   // to a visible target when `inReplyTo` wasn't populated at save time.
-  const messageIdBySourceId = new Map(
-    allMessages.value.filter(m => !!m.sourceId).map(m => [m.sourceId, m.id])
+  // A source id several rows share (the cards of one multi-contact share) names none of them.
+  const messageIdBySourceId = new Map();
+  const sharedSourceIds = new Set();
+  allMessages.value
+    .filter(m => !!m.sourceId && !m.contentAttributes?.isReaction)
+    .forEach(m => {
+      if (messageIdBySourceId.has(m.sourceId)) sharedSourceIds.add(m.sourceId);
+      messageIdBySourceId.set(m.sourceId, m.id);
+    });
+  sharedSourceIds.forEach(sourceId => messageIdBySourceId.delete(sourceId));
+  // A reaction another replica's number made points at that replica's own row, which the
+  // consolidated timeline shows as another row of the same WhatsApp message: it is found by its id.
+  const shownIds = new Set(allMessages.value.map(m => m.id));
+  const targetOf = msg => {
+    const inReplyTo = msg.contentAttributes?.inReplyTo;
+    if (inReplyTo != null && shownIds.has(inReplyTo)) return inReplyTo;
+    return (
+      messageIdBySourceId.get(msg.contentAttributes?.inReplyToExternalId) ??
+      inReplyTo
+    );
+  };
+  const replicaOfMine = reactingReplicaId.value;
+  const messagesById = new Map(allMessages.value.map(m => [m.id, m]));
+  // The replica whose reaction is the agent's own on `targetId`: a private note's own replica, since
+  // a note's reaction stays there, else the one reactions go through.
+  const ownReplicaFor = targetId => {
+    const target = messagesById.get(targetId);
+    return target?.private ? target.conversationId : replicaOfMine;
+  };
+  const isMine = (msg, targetId) => {
+    if (!isSelfReaction(msg)) return false;
+    if (replicaOfMine == null) return true;
+    return msg.conversationId === ownReplicaFor(targetId);
+  };
+  // A number's reaction is stored in its own replica and, as an echo stamped with its inbox, in
+  // every other replica that heard it: in the consolidated view the echo of a number whose own
+  // replica is shown would count the same reaction twice.
+  const viewInboxIds = new Set(
+    replicaOfMine == null
+      ? []
+      : (currentChat.value?.consolidatedReplicas || []).map(r => r.inbox_id)
   );
+  const isShownEcho = msg =>
+    viewInboxIds.has(msg.contentAttributes?.accountAuthorInboxId);
 
   const latestPerKey = new Map();
   allMessages.value.forEach(msg => {
     if (!msg.contentAttributes?.isReaction) return;
-    const originalId =
-      msg.contentAttributes?.inReplyTo ??
-      messageIdBySourceId.get(msg.contentAttributes?.inReplyToExternalId);
+    if (isShownEcho(msg)) return;
+    const originalId = targetOf(msg);
     if (!originalId) return;
     const senderId = msg.senderId ?? msg.sender?.id;
     const senderType = senderTypeOf(msg);
@@ -115,9 +171,11 @@ const reactionsByMessageId = computed(() => {
     if (!selfReaction && (senderId == null || !senderType)) return;
     // Each multi-device toggle creates a fresh Message (the backend can't
     // collapse them in place because there is no agent to scope by), so
-    // dedupe them under a single key per target message.
+    // dedupe them under a single key per target message, and per replica
+    // in a consolidated group, where each number has its own reaction.
+    const selfScope = replicaOfMine == null ? 'self' : msg.conversationId;
     const key = selfReaction
-      ? `${originalId}|self|self`
+      ? `${originalId}|self|${selfScope}`
       : `${originalId}|${senderType}|${senderId}`;
     const prev = latestPerKey.get(key);
     // Use <= so a later iteration wins on timestamp ties. Cable payloads carry
@@ -134,9 +192,7 @@ const reactionsByMessageId = computed(() => {
     if (!reaction.content) return;
     // Mirror the first pass: an echoed reaction may carry only
     // inReplyToExternalId, so resolve via the sourceId lookup before giving up.
-    const originalId =
-      reaction.contentAttributes.inReplyTo ??
-      messageIdBySourceId.get(reaction.contentAttributes?.inReplyToExternalId);
+    const originalId = targetOf(reaction);
     if (!originalId) return;
     if (!map.has(originalId)) map.set(originalId, []);
     map.get(originalId).push({
@@ -146,6 +202,7 @@ const reactionsByMessageId = computed(() => {
       senderType: senderTypeOf(reaction),
       sender: reaction.sender,
       messageType: reaction.messageType,
+      isMine: isMine(reaction, originalId),
     });
   });
   return map;
@@ -171,10 +228,14 @@ const effectiveFirstUnreadId = computed(() => {
   return fallback?.id ?? null;
 });
 
-const currentChat = useMapGetter('getSelectedChat');
-
 const isGroupConversation = computed(
   () => currentChat.value?.group_type === 'group'
+);
+// A WhatsApp group's consolidated timeline (#1131), with rows of several replicas.
+const isConsolidatedGroup = computed(
+  () =>
+    (currentChat.value?.consolidatedReplicaIds?.length || 0) > 1 &&
+    currentChat.value?.messagesConsolidated === true
 );
 
 // The account's numbers a WhatsApp group thread names, in the order their colors follow, kept per
@@ -184,7 +245,6 @@ const groupNumberIds = computed(() => {
   if (!isGroupConversation.value) return [];
   return groupNumberOrder({
     kept: keptGroupNumberOrder.get(currentChat.value?.id),
-    audienceInboxIds: currentChat.value?.audience_inbox_ids,
     messages: visibleMessages.value,
     hiddenInboxId: currentChat.value?.inbox_id,
   });
@@ -199,6 +259,8 @@ watch(groupNumberIds, order => {
 
 // Reactions stay out of the timeline: they render as chips on the message they
 // point at, not as bubbles of their own.
+const unverifiedLinkPrompt = ref(null);
+
 const timeline = computed(() => {
   const messages = visibleMessages.value.map(message => ({
     key: `message-${message.id}`,
@@ -315,6 +377,20 @@ const getInReplyToMessage = parentMessage => {
     );
   }
 
+  // A reply written through another replica of a consolidated group quotes that replica's own row,
+  // shown here as another replica's row of the same WhatsApp message.
+  const externalId =
+    parentMessage.contentAttributes?.inReplyToExternalId ??
+    parentMessage.content_attributes?.in_reply_to_external_id;
+  if (!replyMessage && externalId) {
+    const matches = (props.messages || []).filter(
+      msg =>
+        msg.source_id === externalId && !msg.content_attributes?.is_reaction
+    );
+    // Several rows share it for the cards of a multi-contact share: none is the one quoted.
+    if (matches.length === 1) [replyMessage] = matches;
+  }
+
   // Then check fetch cache
   if (!replyMessage && fetchedReplyMessages.has(inReplyToMessageId)) {
     replyMessage = fetchedReplyMessages.get(inReplyToMessageId);
@@ -322,16 +398,41 @@ const getInReplyToMessage = parentMessage => {
 
   // If still not found and we have conversation context, fetch it
   if (!replyMessage && currentChat.value?.id) {
-    fetchReplyMessage(inReplyToMessageId, currentChat.value.id);
+    // The id is local to the replying row's replica, which in a consolidated group need not be the
+    // opened chat.
+    fetchReplyMessage(
+      inReplyToMessageId,
+      parentMessage.conversationId ??
+        parentMessage.conversation_id ??
+        currentChat.value.id
+    );
     return null; // Let UI handle loading state
   }
 
   return replyMessage ? useCamelCase(replyMessage) : null;
 };
+
+// Only links in messages the visitor sent need a check before they open.
+// A reply shows a quote of the message it answers, so a link in the quote belongs to that message.
+const onMessageClick = event => {
+  const messageId = Number(
+    event.target.closest?.('[data-message-id]')?.dataset.messageId
+  );
+  const message = allMessages.value.find(({ id }) => id === messageId);
+  const isInQuote = Boolean(event.target.closest?.('[data-reply-quote]'));
+  const linkMessage = isInQuote ? getInReplyToMessage(message) : message;
+  if (linkMessage?.messageType !== MESSAGE_TYPES.INCOMING) return;
+
+  unverifiedLinkPrompt.value.interceptClick(event);
+};
 </script>
 
 <template>
-  <ul class="px-4 bg-n-surface-1">
+  <ul
+    class="px-4 bg-n-surface-1"
+    @click="onMessageClick"
+    @auxclick="onMessageClick"
+  >
     <slot name="beforeAll" />
     <template v-for="(entry, index) in timeline" :key="entry.key">
       <slot
@@ -355,6 +456,7 @@ const getInReplyToMessage = parentMessage => {
         "
         :is-group-conversation="isGroupConversation"
         :group-number-ids="groupNumberIds"
+        :consolidated-group="isConsolidatedGroup"
         :inbox-supports-reply-to="inboxSupportsReplyTo"
         :inbox-supports-edit="inboxSupportsEdit"
         :inbox-supports-reactions="inboxSupportsReactions"
@@ -366,5 +468,6 @@ const getInReplyToMessage = parentMessage => {
       />
     </template>
     <slot name="after" />
+    <UnverifiedLinkPrompt ref="unverifiedLinkPrompt" />
   </ul>
 </template>

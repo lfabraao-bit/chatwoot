@@ -31,6 +31,8 @@ class Messages::MessageBuilder
 
   def perform
     @message = @conversation.messages.build(message_params)
+    # Its `source_id`, when the caller gave one, says nothing the provider confirmed (MessageGroupContent).
+    @message.written_by_client = true
     process_attachments
     process_emails
     # When the message has no quoted content, it will just be rendered as a regular message
@@ -59,7 +61,10 @@ class Messages::MessageBuilder
   # as proof that a file is waiting to be downloaded from the provider. A client that could
   # set them would have the provider download a URL of its choosing with the connector's
   # token (Whatsapp::Session::HistoryMedia).
-  SERVER_CONTENT_ATTRIBUTES = %w[history_media pending_media pending_chat imported history_archive media_unavailable].freeze
+  # `group_migrated_from` names the system row a moved WhatsApp group message came from, which a rollback
+  # of the move writes back to (Whatsapp::Groups::ReplicaMigration::Rollback).
+  SERVER_CONTENT_ATTRIBUTES = %w[history_media pending_media pending_chat imported history_archive media_unavailable
+                                 group_migrated_from].freeze
 
   def process_attachments
     (Array(@attachments) + forwarded_attachments).each do |uploaded_attachment|
@@ -175,9 +180,7 @@ class Messages::MessageBuilder
     # somebody recorded, and nothing here will send it.
     return true if @message_type == 'incoming' || @params[:source_id].present?
 
-    # A WhatsApp group's conversation is kept in the system inbox, an API channel that sends
-    # nothing: the number the message names is what sends it.
-    channel = Whatsapp::Groups::SendAs.group_thread?(@conversation) ? send_as_channel : @conversation.inbox.channel
+    channel = @conversation.inbox.channel
     return true if channel.is_a?(Channel::Api)
 
     channel.is_a?(Channel::Whatsapp) && channel.provider == 'native'
@@ -335,9 +338,11 @@ class Messages::MessageBuilder
   end
 
   def message_type
-    raise StandardError, 'Message type is not supported' unless Message.message_types.key?(@message_type)
+    unless Message.message_types.key?(@message_type)
+      raise StandardError, I18n.t('errors.messages.message_type.unsupported', message_type: @message_type)
+    end
 
-    raise StandardError, 'Incoming messages are only allowed in Api inboxes' if !@conversation.inbox.api? && @message_type == 'incoming'
+    raise StandardError, I18n.t('errors.messages.message_type.incoming_api_inbox_only') if !@conversation.inbox.api? && @message_type == 'incoming'
 
     @message_type
   end
@@ -414,20 +419,7 @@ class Messages::MessageBuilder
       echo_id: @params[:echo_id],
       source_id: @params[:source_id]
     }.merge(external_created_at).merge(automation_rule_id).merge(campaign_id)
-      .deep_merge(template_params).merge(zapi_args).deep_merge(scheduled_message_metadata).merge(send_as)
-  end
-
-  # The number a message in a WhatsApp group goes out through, which every outgoing message there
-  # names: the one picked, else the sender's only one. Message#group_outbound_allowed checks it.
-  def send_as
-    @send_as ||= Whatsapp::Groups::SendAs.attributes_for(
-      user: @user, conversation: @conversation, inbox_id: @params[:send_as_inbox_id],
-      outgoing: %w[outgoing template].include?(@message_type) && !@private
-    )
-  end
-
-  def send_as_channel
-    @account.inboxes.find_by(id: send_as[:sent_via_inbox_id])&.channel if send_as[:sent_via_inbox_id]
+      .deep_merge(template_params).merge(zapi_args).deep_merge(scheduled_message_metadata)
   end
 
   def email_inbox?

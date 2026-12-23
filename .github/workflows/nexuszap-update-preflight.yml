@@ -6,79 +6,135 @@ on:
       - codex/nexuszap-update-4.21.0
     paths:
       - .github/workflows/nexuszap-update-preflight.yml
+      - scripts/nexuszap/resolve_fazer_421.py
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: nexuszap-update-421
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
-  save-validated-merge:
+  merge-check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - name: Require successful validation of the exact source revision
+    timeout-minutes: 60
+    env:
+      RAILS_ENV: test
+      POSTGRES_HOST: localhost
+      REDIS_URL: redis://localhost:6379
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REPOSITORY" = lfabraao-bit/chatwoot
-          test "$GITHUB_REF" = refs/heads/codex/nexuszap-update-4.21.0
-          curl --fail --silent --show-error \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            https://api.github.com/repos/lfabraao-bit/chatwoot/actions/runs/51157507459 \
-            -o "$RUNNER_TEMP/nexuszap-validation-run.json"
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          run = json.loads((Path(os.environ['RUNNER_TEMP']) / 'nexuszap-validation-run.json').read_text())
-          assert run['head_sha'] == 'f026671cedb7aec643acb95aceec7a3d1c35e6bf'
-          assert run['head_branch'] == 'codex/nexuszap-update-4.21.0'
-          assert run['status'] == 'completed' and run['conclusion'] == 'success', 'Docker validation has not passed'
-          print('Exact validation run approved, including Docker.')
-          PY
+          POSTGRES_USER: postgres
+          PGUSER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+    steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: nexuszap-421-validation
-          path: ${{ runner.temp }}/nexuszap-validated
-          github-token: ${{ github.token }}
-          repository: lfabraao-bit/chatwoot
-          run-id: 51157507459
-      - name: Save exact validated tree only to isolated branch
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Combine pinned release and preserve reviewed customizations
         shell: bash
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/codex/nexuszap-update-4.21.0
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git config user.name "NexusZap integration"
+          git config user.name "NexusZap integration check"
           git config user.email "integration@nexuszap.invalid"
-          git merge-base --is-ancestor f026671cedb7aec643acb95aceec7a3d1c35e6bf HEAD
+          cp db/schema.rb /tmp/nexuszap-base-schema.rb
+          git ls-tree -r --name-only HEAD db/migrate | cut -d/ -f3 | cut -d_ -f1 > /tmp/nexuszap-base-migrations.txt
           git fetch --no-tags https://github.com/fazer-ai/chatwoot.git refs/tags/v4.21.0-fazer-ai.166
           test "$(git rev-parse FETCH_HEAD)" = bef15c474b25acb7c1f3f4a04c3e86fc37113ffd
-          expected_tree=$(tr -d '\r\n' < "$RUNNER_TEMP/nexuszap-validated/candidate-tree.txt")
-          [[ "$expected_tree" =~ ^[0-9a-f]{40}$ ]]
-          git read-tree --reset -u bef15c474b25acb7c1f3f4a04c3e86fc37113ffd
-          git apply --index --binary "$RUNNER_TEMP/nexuszap-validated/candidate-from-fazer-421.patch"
-          actual_tree=$(git write-tree)
-          test "$actual_tree" = "$expected_tree"
+          git merge --no-commit --no-ff FETCH_HEAD || python3 scripts/nexuszap/resolve_fazer_421.py
+          test -z "$(git diff --name-only --diff-filter=U)"
           git diff --cached --check
-          saved_commit=$(printf '%s\n' 'chore: merge validated Fazer.ai 4.21.0 preserving NexusZap customizations' | git commit-tree "$actual_tree" -p "$GITHUB_SHA" -p bef15c474b25acb7c1f3f4a04c3e86fc37113ffd)
-          git merge-base --is-ancestor 2561943bd4f0c586473a44998ff033af25aaa354 "$saved_commit"
-          basic_auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-          echo "::add-mask::$basic_auth"
-          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $basic_auth" push origin "$saved_commit":refs/heads/codex/nexuszap-update-4.21.0
-          echo "Saved validated merge: $saved_commit"
-          echo "Validated tree: $actual_tree"
-          echo "Only the isolated update branch was changed. No deployment was requested."
+          if test -f .git/MERGE_HEAD; then
+            git commit -m "chore: merge Fazer.ai 4.21.0 preserving NexusZap customizations"
+          fi
+          git merge-base --is-ancestor bef15c474b25acb7c1f3f4a04c3e86fc37113ffd HEAD
+          git merge-base --is-ancestor 2561943bd4f0c586473a44998ff033af25aaa354 HEAD
+          git diff --stat bef15c474b25acb7c1f3f4a04c3e86fc37113ffd HEAD
+      - uses: ruby/setup-ruby@v1
+        with:
+          bundler-cache: true
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libvips42t64 ffmpeg
+      - name: Use Community Edition
+        run: rm -rf enterprise spec/enterprise
+      - name: Migrate isolated empty database from previous schema
+        run: |
+          bundle exec rails db:create
+          SCHEMA=/tmp/nexuszap-base-schema.rb bundle exec rails db:schema:load
+          bundle exec rails runner - <<'RUBY'
+          baseline = File.read('/tmp/nexuszap-base-migrations.txt').split
+          schema_migration = ActiveRecord::Base.connection_pool.schema_migration
+          (schema_migration.versions - baseline).each do |version|
+            schema_migration.delete_version(version)
+          end
+          RUBY
+          bundle exec rails db:migrate
+      - name: Run NexusZap plan regression
+        run: |
+          bundle exec rspec \
+            spec/services/nexuszap/commercial_plans_spec.rb \
+            spec/requests/super_admin/commercial_plans_spec.rb \
+            spec/requests/nexuszap/commercial_plan_limits_spec.rb
+      - name: Run affected native backend specs
+        run: |
+          bundle exec rspec \
+            spec/builders/agent_builder_spec.rb \
+            spec/controllers/api/v1/accounts/agents_controller_spec.rb \
+            spec/controllers/public/api/v1/inbox \
+            spec/listeners/webhook_listener_spec.rb \
+            spec/models/inbox_spec.rb \
+            spec/models/account_user_spec.rb \
+            spec/models/team_spec.rb \
+            spec/models/automation_rule_spec.rb \
+            spec/models/webhook_spec.rb
+      - name: Validate compact sidebar
+        run: |
+          pnpm exec eslint app/javascript/dashboard/components-next/sidebar/Sidebar.vue
+          pnpm test app/javascript/dashboard/components-next/sidebar/specs
+      - name: Build frontend assets
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: pnpm exec vite build
+      - name: Build custom EasyPanel image without deployment
+        run: docker build --file docker/Dockerfile --tag nexuszap-validation:4.21.0 .
+      - name: Retain candidate patch and revision for review
+        if: always()
+        run: |
+          mkdir -p tmp/nexuszap-validation
+          if git merge-base --is-ancestor bef15c474b25acb7c1f3f4a04c3e86fc37113ffd HEAD; then
+            git rev-parse HEAD > tmp/nexuszap-validation/candidate-sha.txt
+            git rev-parse HEAD^{tree} > tmp/nexuszap-validation/candidate-tree.txt
+            git diff --binary bef15c474b25acb7c1f3f4a04c3e86fc37113ffd HEAD > tmp/nexuszap-validation/candidate-from-fazer-421.patch
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nexuszap-421-validation
+          path: tmp/nexuszap-validation/
+          retention-days: 7
+          if-no-files-found: warn

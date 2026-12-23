@@ -29,6 +29,7 @@ class Conversations::FilterService < FilterService
       :taggings, { assignee: { avatar_attachment: [:blob] } }, { contact: { avatar_attachment: [:blob] } }, :team,
       :contact_inbox
     ).preload(
+      :conversation_participants,
       inbox: :channel,
       ai_assignee: { avatar_attachment: [:blob] }
     )
@@ -86,3 +87,5 @@ class Conversations::FilterService < FilterService
     payload.any? { |query_hash| query_hash[:attribute_key] == 'labels' && query_hash[:filter_operator] == 'equal_to' }
   end
 end
+
+Conversations::FilterService.prepend(Conversations::FilterService::GroupConsolidation)

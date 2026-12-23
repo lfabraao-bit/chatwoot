@@ -76,7 +76,11 @@ describe('ComposeConversation', () => {
     ];
     const payload = { inboxId: 7, contactId: 5, message: { content: 'oi' } };
 
-    const send = (conversation, sendResult = () => Promise.resolve()) => {
+    const send = (
+      conversation,
+      sendResult = () => Promise.resolve(),
+      followUpFiles = files
+    ) => {
       dispatch.mockImplementation(action => {
         if (action === 'contactConversations/create')
           return Promise.resolve(conversation);
@@ -91,7 +95,7 @@ describe('ComposeConversation', () => {
       });
       return wrapper.vm.$.setupState.createConversation({
         payload,
-        followUpFiles: files,
+        followUpFiles,
         isFromWhatsApp: false,
       });
     };
@@ -103,23 +107,30 @@ describe('ComposeConversation', () => {
 
     beforeEach(() => useAlert.mockClear());
 
-    it('names the picked number on each one in a group', async () => {
-      await send({ id: 3, account_id: 1, inbox_id: 99 });
-
-      expect(sent()).toHaveLength(2);
-      sent().forEach(message => expect(message.sendAsInboxId).toBe(7));
-    });
-
-    it('names no number outside a group', async () => {
+    it('sends each one in the conversation created, naming no other number', async () => {
       await send({ id: 3, account_id: 1, inbox_id: 7 });
 
       expect(sent()).toHaveLength(2);
-      sent().forEach(message => expect(message.sendAsInboxId).toBeUndefined());
+      sent().forEach(message => {
+        expect(message.conversationId ?? message.conversation_id).toBe(3);
+        expect(message.sendAsInboxId).toBeUndefined();
+      });
+    });
+
+    // A canned response's file is already uploaded: it has a blob and no local file, so without
+    // direct uploads the blob is what goes out rather than nothing.
+    it('sends a canned file by its blob when direct uploads are off', async () => {
+      await send({ id: 3, account_id: 1, inbox_id: 7 }, undefined, [
+        { resource: { id: 'canned' }, blobSignedId: 'canned' },
+      ]);
+
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0].files).toEqual(['canned']);
     });
 
     it('does not report success when one of them is refused', async () => {
-      const result = await send({ id: 3, account_id: 1, inbox_id: 99 }, () =>
-        Promise.reject(new Error('send_as_not_allowed'))
+      const result = await send({ id: 3, account_id: 1, inbox_id: 7 }, () =>
+        Promise.reject(new Error('refused'))
       );
 
       expect(result).toBe(true);

@@ -1,5 +1,10 @@
 <script>
-import { defineAsyncComponent, getCurrentInstance, useTemplateRef } from 'vue';
+import {
+  computed,
+  defineAsyncComponent,
+  getCurrentInstance,
+  useTemplateRef,
+} from 'vue';
 import { mapGetters } from 'vuex';
 import { useAlert } from 'dashboard/composables';
 import { useUISettings } from 'dashboard/composables/useUISettings';
@@ -9,9 +14,15 @@ import { useMessageFormatter } from 'shared/composables/useMessageFormatter';
 import { useKeyboardEvents } from 'dashboard/composables/useKeyboardEvents';
 
 import ReplyToMessage from './ReplyToMessage.vue';
+import NextButton from 'dashboard/components-next/button/Button.vue';
 import AttachmentPreview from 'dashboard/components/widgets/AttachmentsPreview.vue';
 import ReplyTopPanel from 'dashboard/components/widgets/WootWriter/ReplyTopPanel.vue';
-import GroupSendAsPicker from './GroupSendAsPicker.vue';
+import GroupReplicaSendAs from './GroupReplicaSendAs.vue';
+import { isConsolidatedChat } from 'dashboard/store/modules/conversations/groupConsolidation';
+import {
+  isAIOwnedPending,
+  setGroupReplicaTarget,
+} from 'dashboard/helper/groupConsolidation';
 import { chatInboxId } from 'dashboard/helper/groupPerspective';
 import ReplyEmailHead from './ReplyEmailHead.vue';
 import ReplyBottomPanel from 'dashboard/components/widgets/WootWriter/ReplyBottomPanel.vue';
@@ -62,6 +73,7 @@ import {
   getReplyVariables,
   stripUnsupportedMarkdown,
 } from 'dashboard/helper/editorHelper';
+import { adaptCannedResponse } from 'dashboard/helper/cannedResponseHelper';
 import { useCopilotReply } from 'dashboard/composables/useCopilotReply';
 import { useMacroExecution } from 'dashboard/composables/useMacroExecution';
 import ConversationResolveAttributesModal from 'dashboard/components-next/ConversationWorkflow/ConversationResolveAttributesModal.vue';
@@ -72,7 +84,6 @@ import {
 } from 'shared/helpers/FileHelper';
 import getUuid from 'widget/helpers/uuid';
 import { isInboxAdminInGroup } from 'dashboard/helper/phoneHelper';
-import { isAIAssigneeType } from 'dashboard/helper/agentHelper';
 import { getLastMessage } from 'dashboard/helper/conversationHelper';
 import { CONTENT_TYPES } from 'dashboard/components-next/message/constants';
 
@@ -93,11 +104,12 @@ export default {
     ReplyBoxBanner,
     EmojiIconPicker,
     MessageSignatureMissingAlert,
+    NextButton,
     ReplyBottomPanel,
     ReplyEmailHead,
     ReplyToMessage,
     ReplyTopPanel,
-    GroupSendAsPicker,
+    GroupReplicaSendAs,
     ContentTemplates,
     WhatsappTemplates,
     WootMessageEditor,
@@ -108,6 +120,9 @@ export default {
     ConversationResolveAttributesModal,
   },
   mixins: [inboxMixin, fileUploadMixin],
+  provide() {
+    return { attachmentChannel: computed(() => this.attachmentChannel) };
+  },
   emits: ['toggleEditorSize'],
   setup() {
     const {
@@ -135,14 +150,22 @@ export default {
     const { proxy } = getCurrentInstance();
     useKeyboardEvents({
       Escape: {
-        action: () => proxy.hideEmojiPicker(),
-        allowOnFocusedInput: true,
-      },
-      '$mod+KeyK': {
         action: e => {
-          e.preventDefault();
-          // ninja-keys skips its own hotkey inside the editor; the v2 bar binds its own.
-          document.querySelector('ninja-keys')?.open();
+          if (proxy.showEmojiPicker) {
+            proxy.hideEmojiPicker();
+            return;
+          }
+          if (e?.defaultPrevented || !copilot.isGenerating.value) return;
+          if (
+            document.querySelector('.modal-mask, [role="dialog"], dialog[open]')
+          ) {
+            return;
+          }
+          if (copilot.generatedContent.value) {
+            copilot.cancelGeneration();
+          } else {
+            copilot.reset();
+          }
         },
         allowOnFocusedInput: true,
       },
@@ -201,11 +224,8 @@ export default {
     return {
       message: '',
       inReplyTo: {},
-      // The member inbox a group reply goes out through, or null for the conversation's own number.
-      // Picked per conversation: GroupSendAsPicker is keyed on it and resets on mount.
-      sendAsInboxId: null,
-      // Whether GroupSendAsPicker has read the agent's numbers in the group.
-      sendAsResolved: false,
+      // The replica a reply is written in, in a WhatsApp group's consolidated view (#1131).
+      replicaTargetId: null,
       isFocused: false,
       showEmojiPicker: false,
       attachedFiles: [],
@@ -277,6 +297,14 @@ export default {
     isGroupConversation() {
       return this.currentChat?.group_type === 'group';
     },
+    // The replicas of a WhatsApp group's consolidated view (#1131), the reply written in the one picked.
+    consolidatedReplicas() {
+      if (
+        !isConsolidatedChat(this.$store.state.conversations, this.currentChat)
+      )
+        return [];
+      return this.currentChat.consolidatedReplicas || [];
+    },
     // The inbox is part of the target, not only the contact. A group contact is
     // account-scoped, so the same group can be open in two inboxes of one account, and
     // what the panel may do there is answered per inbox. Keyed on the contact alone,
@@ -290,7 +318,12 @@ export default {
       // until the server refused the message.
       if (!this.hasInboxCapability(CAPABILITIES.GROUPS)) return null;
 
-      return `${this.groupContactId}:${this.inboxId}`;
+      return `${this.groupContactId}:${this.membersInboxId}`;
+    },
+    // The inbox whose number the group's member list answers for: the replica picked under "Send
+    // as" in a consolidated group, whose `is_inbox_admin` the server resolves by phone and LID.
+    membersInboxId() {
+      return this.sendingReplica?.inbox_id || this.inboxId;
     },
     groupContactId() {
       return this.currentChat?.meta?.sender?.id || null;
@@ -311,7 +344,7 @@ export default {
       return (
         this.$store.getters['groupMembers/getGroupMembersMeta'](
           this.groupContactId,
-          this.inboxId
+          this.membersInboxId
         ) || {}
       );
     },
@@ -332,23 +365,6 @@ export default {
         this.currentContact?.additional_attributes?.announce === true &&
         this.isGroupMembersLoaded &&
         !this.isInboxAdminInCurrentGroup
-      );
-    },
-    // None of the agent's inboxes can send in the group: none it has access to is one the group
-    // is on in with its number still in it. Known once the picker has read the numbers.
-    isGroupWithoutNumber() {
-      return (
-        this.isGroupConversation &&
-        this.sendAsResolved &&
-        !this.sendAsInboxId &&
-        !this.isGroupDisabled
-      );
-    },
-    // The group is off in every inbox: its conversation stays, and nothing goes out of it
-    // until the group is turned on again (GroupAudience#group_disabled? on the server).
-    isGroupDisabled() {
-      return (
-        this.isGroupConversation && this.currentChat?.group_disabled === true
       );
     },
     isGroupsDisabled() {
@@ -375,7 +391,7 @@ export default {
       // We support templates for API channels if someone updates templates manually via API
       // That's why we don't explicitly check for channel type here
       const templates = this.$store.getters['inboxes/getWhatsAppTemplates'](
-        this.inboxId
+        this.replyInboxId
       );
       return !!(templates && templates.length) && !this.isPrivate;
     },
@@ -384,7 +400,7 @@ export default {
     },
     isWithinMessagingWindow() {
       return !!(
-        this.currentChat?.can_reply ||
+        this.canReplyThroughSendingReplica ||
         this.isAWhatsAppChannel ||
         this.isAPIInbox
       );
@@ -430,14 +446,11 @@ export default {
       // so the raw body is enough to know whether the agent typed anything.
       return !!(this.message || '').trim();
     },
+    // Held by an agent bot or an assistant while pending, which leaves the editor on private notes: the
+    // conversation the reply goes to, the replica picked under "Send as" in a consolidated group (#1158).
     isAIOwnedPendingConversation() {
-      return (
-        this.currentChat?.status === wootConstants.STATUS_TYPE.PENDING &&
-        isAIAssigneeType(this.currentChat?.meta?.assignee_type)
-      );
+      return isAIOwnedPending(this.sendingReplica, this.currentChat);
     },
-    // A WhatsApp group's conversation is kept in a hidden inbox with no number: it is composed for
-    // the number it is sent through (GroupSendAsPicker).
     inboxId() {
       return chatInboxId(this.currentChat);
     },
@@ -445,8 +458,7 @@ export default {
     // For Instagram, combining them causes duplicate messages due to separate echo events per component.
     // For TikTok, the API rejects messages that mix text and media.
     // To handle both cases, text and attachments are always sent as separate messages. A WhatsApp
-    // group's thread is WhatsApp whichever number it leaves through, even before the agent's
-    // numbers in it are known.
+    // group's conversation is WhatsApp's too.
     sendsPartsSeparately() {
       if (this.isPrivate) return false;
       return (
@@ -456,23 +468,25 @@ export default {
         this.isATiktokChannel
       );
     },
-    // The inbox the reply leaves through decides how it is composed: in a WhatsApp group, the
-    // number picked, which may be the only one the agent has.
+    // The inbox the reply leaves through decides how it is composed: in a WhatsApp group's
+    // consolidated view, the replica it is written in (#1131).
     inbox() {
-      const sendingInboxId = this.isGroupConversation
-        ? this.sendAsInboxId
-        : this.inboxId;
-      return this.$store.getters['inboxes/getInbox'](sendingInboxId);
+      if (this.sendingReplica) {
+        return this.$store.getters['inboxes/getInbox'](
+          this.sendingReplica.inbox_id
+        );
+      }
+      return this.$store.getters['inboxes/getInbox'](this.inboxId);
     },
     messagePlaceHolder() {
+      // A group contact's conversation left in a real inbox is never answered from
+      // here, whatever else is true of the group: no 24-hour window applies, and the
+      // notice above says why (Whatsapp::Groups::ReplyNotice on the server).
+      if (this.sendingGroupReplyReason && !this.isOnPrivateNote) {
+        return this.$t('CONVERSATION.FOOTER.GROUP_REPLY_RESTRICTED');
+      }
       if (this.isGroupsDisabled && !this.isOnPrivateNote) {
         return this.$t('CONVERSATION.FOOTER.GROUPS_DISABLED_RESTRICTED');
-      }
-      if (this.isGroupDisabled && !this.isOnPrivateNote) {
-        return this.$t('CONVERSATION.FOOTER.GROUP_DISABLED_RESTRICTED');
-      }
-      if (this.isGroupWithoutNumber && !this.isOnPrivateNote) {
-        return this.$t('CONVERSATION.FOOTER.GROUP_NO_NUMBER_RESTRICTED');
       }
       if (this.isAnnouncementModeRestricted && !this.isOnPrivateNote) {
         return this.$t('CONVERSATION.FOOTER.ANNOUNCEMENT_MODE_RESTRICTED');
@@ -572,6 +586,19 @@ export default {
         (this.isATiktokChannel && tiktokAttachmentSupported)
       );
     },
+    attachmentChannel() {
+      if (!this.showFileUpload && !this.isOnPrivateNote) return null;
+
+      return {
+        channelType: this.isOnPrivateNote
+          ? 'Context::PrivateNote'
+          : this.channelType,
+        medium: this.inbox?.medium,
+        conversationType: this.conversationType,
+        isInstagramChannel: this.isAnInstagramChannel,
+        isOnPrivateNote: this.isOnPrivateNote,
+      };
+    },
     replyButtonLabel() {
       let sendMessageText = this.$t('CONVERSATION.REPLYBOX.SEND');
       if (this.isPrivate) {
@@ -631,8 +658,13 @@ export default {
     isSignatureEnabledForInbox() {
       return !this.isPrivate && this.sendWithSignature;
     },
+    // The inbox the reply leaves through, whose signature and templates it carries: the replica picked
+    // under "Send as" in a consolidated group.
+    replyInboxId() {
+      return this.sendingReplica?.inbox_id || this.inboxId;
+    },
     messageSignature() {
-      return this.getSignatureForInbox(this.inboxId);
+      return this.getSignatureForInbox(this.replyInboxId);
     },
     isSignatureAvailable() {
       return !!this.messageSignature;
@@ -642,6 +674,52 @@ export default {
     },
     conversationId() {
       return this.currentChat.id;
+    },
+    // The replica "Send as" picked in a consolidated group: every composer path that talks to
+    // the server (send, schedule, typing) goes through it, not through the opened replica.
+    sendingReplica() {
+      if (this.consolidatedReplicas.length < 2 || !this.replicaTargetId) {
+        return null;
+      }
+      return (
+        this.consolidatedReplicas.find(r => r.id === this.replicaTargetId) ||
+        null
+      );
+    },
+    // Whether the conversation the reply goes to can be answered: the replica picked under "Send
+    // as" in a consolidated group, the opened conversation otherwise.
+    canReplyThroughSendingReplica() {
+      if (this.sendingReplica) return this.sendingReplica.reply_open === true;
+      return !!this.currentChat?.can_reply;
+    },
+    // Why the conversation the reply goes to cannot be answered (Whatsapp::Groups::ReplyNotice), read
+    // the same way.
+    sendingGroupReplyReason() {
+      if (this.sendingReplica) {
+        return this.sendingReplica.group_reply_reason || null;
+      }
+      return this.currentChat?.group_reply_reason || null;
+    },
+    sendingConversationId() {
+      return this.sendingReplica?.id || this.conversationId;
+    },
+    // A note answering a private note of another replica of a consolidated group is written in the
+    // note's own replica, whatever "Send as" holds and whether or not the replicas panel loaded: a
+    // note never leaves its inbox, and the quote only resolves inside the note's conversation. The
+    // server refuses it when the person cannot open that conversation.
+    noteReplyConversationId() {
+      if (!this.isPrivate || !this.inReplyTo?.private) return null;
+      const noteConversationId = this.inReplyTo.conversation_id;
+      if (
+        !noteConversationId ||
+        noteConversationId === this.sendingConversationId
+      ) {
+        return null;
+      }
+      return noteConversationId;
+    },
+    sendingInboxId() {
+      return this.sendingReplica?.inbox_id || this.inbox?.id;
     },
     conversationIdByRoute() {
       return this.conversationId;
@@ -725,19 +803,13 @@ export default {
       if (this.isGroupsDisabled && !this.isOnPrivateNote) {
         return true;
       }
-      if (this.isGroupDisabled && !this.isOnPrivateNote) {
-        return true;
-      }
-      if (this.isGroupWithoutNumber && !this.isOnPrivateNote) {
-        return true;
-      }
       if (this.isAnnouncementModeRestricted && !this.isOnPrivateNote) {
         return true;
       }
       return (
         (this.isAWhatsAppChannel || this.isAPIInbox) &&
         !this.isOnPrivateNote &&
-        !this.currentChat.can_reply
+        !this.canReplyThroughSendingReplica
       );
     },
     // Signature preview for non-rich editor (WhatsApp, etc.)
@@ -750,10 +822,10 @@ export default {
       );
     },
     signaturePosition() {
-      return this.getSignatureSettingsForInbox(this.inboxId).position;
+      return this.getSignatureSettingsForInbox(this.replyInboxId).position;
     },
     signatureSeparator() {
-      return this.getSignatureSettingsForInbox(this.inboxId).separator;
+      return this.getSignatureSettingsForInbox(this.replyInboxId).separator;
     },
     formattedSignature() {
       if (!this.messageSignature) return '';
@@ -761,10 +833,21 @@ export default {
     },
   },
   watch: {
+    // The timeline's reactions follow the replica picked under "Send as" (reactionConversationId).
+    sendingReplica: {
+      handler(replica) {
+        if (this.currentChat?.id) {
+          setGroupReplicaTarget(this.currentChat.id, replica?.id ?? null);
+        }
+      },
+      immediate: true,
+    },
     currentChat(conversation, oldConversation) {
       if (oldConversation && oldConversation.id !== conversation.id) {
-        this.sendAsInboxId = null;
-        this.sendAsResolved = false;
+        setGroupReplicaTarget(oldConversation.id, null);
+        // The quote is the new chat's own, read before any early return below: a note quoted in the
+        // chat left would otherwise carry its replica (noteReplyConversationId) into this one.
+        this.fetchAndSetReplyTo();
         // Only update email fields when switching to a completely different conversation (by ID)
         // This prevents overwriting user input (e.g., CC/BCC fields) when performing actions
         // like self-assign or other updates that do not actually change the conversation context
@@ -825,10 +908,14 @@ export default {
     groupMembersFetchTarget: {
       immediate: true,
       handler(target) {
-        if (target && !this.isGroupMembersLoaded) {
+        // The member list is the group's, but whether the number is an admin is answered per
+        // inbox: a replica picked under "Send as" needs its own answer.
+        const needsAdminAnswer =
+          this.sendingReplica && this.groupMembersMeta.is_inbox_admin == null;
+        if (target && (!this.isGroupMembersLoaded || needsAdminAnswer)) {
           this.$store.dispatch('groupMembers/fetch', {
             contactId: this.groupContactId,
-            inboxId: this.inboxId,
+            inboxId: this.membersInboxId,
           });
         }
       },
@@ -909,6 +996,7 @@ export default {
       BUS_EVENTS.INSERT_INTO_RICH_EDITOR,
       this.onInsertWhileCopilotActive
     );
+    emitter.on(BUS_EVENTS.ATTACH_CANNED_FILES, this.attachCannedFiles);
   },
   unmounted() {
     document.removeEventListener('paste', this.onPaste);
@@ -922,6 +1010,7 @@ export default {
       BUS_EVENTS.INSERT_INTO_RICH_EDITOR,
       this.onInsertWhileCopilotActive
     );
+    emitter.off(BUS_EVENTS.ATTACH_CANNED_FILES, this.attachCannedFiles);
   },
   methods: {
     openContactInfoTemplateModal() {
@@ -1117,8 +1206,11 @@ export default {
     toggleMacrosMenu(value) {
       this.showMacrosMenu = value;
     },
-    onExecuteMacro(macro) {
-      const pending = this.macroExecution.execute(macro, this.currentChat.id);
+    async onExecuteMacro(macro) {
+      const pending = await this.macroExecution.executeOn(
+        macro,
+        this.sendingConversationId
+      );
       if (pending) {
         this.$refs.resolveAttributesModal?.open(
           pending.missing,
@@ -1182,6 +1274,7 @@ export default {
 
         this.clearMessage();
         this.hideEmojiPicker();
+        this.copilot.dismissNoReplyReason();
       }
     },
     sendMessageAsMultipleMessages(message, copilotAcceptedMessage = null) {
@@ -1274,14 +1367,14 @@ export default {
     },
     async onSendWhatsAppReply(messagePayload) {
       this.sendMessage({
-        conversationId: this.currentChat.id,
+        conversationId: this.sendingConversationId,
         ...messagePayload,
       });
       this.hideWhatsappTemplatesModal();
     },
     async onSendContentTemplateReply(messagePayload) {
       this.sendMessage({
-        conversationId: this.currentChat.id,
+        conversationId: this.sendingConversationId,
         ...messagePayload,
       });
       this.hideContentTemplatesModal();
@@ -1313,7 +1406,14 @@ export default {
       this.onFocus();
     },
     executeCopilotAction(action, data) {
-      this.copilot.execute(action, data);
+      this.copilot.execute(action, data, {
+        isPrivateNote: this.isOnPrivateNote,
+      });
+    },
+    sendCopilotFollowUp(message) {
+      this.copilot.sendFollowUp(message, {
+        isPrivateNote: this.isOnPrivateNote,
+      });
     },
     clearMessage() {
       // Sending consumes the composer as much as switching mode does: a capture
@@ -1401,7 +1501,7 @@ export default {
       useAlert(this.$t('CONVERSATION.REPLYBOX.AUDIO_CONVERSION_FAILED'));
     },
     toggleTyping(status) {
-      const conversationId = this.currentChat.id;
+      const conversationId = this.sendingConversationId;
       const isPrivate = this.isPrivate;
 
       if (!conversationId) {
@@ -1517,6 +1617,24 @@ export default {
         });
       };
     },
+    // Canned response files are already uploaded, so they attach by signed id
+    attachCannedFiles(response) {
+      if (!this.attachmentChannel) return;
+
+      const { attachments } = adaptCannedResponse(
+        response,
+        this.attachmentChannel
+      );
+      attachments.forEach(file => {
+        this.attachedFiles.push({
+          currentChatId: this.currentChat.id,
+          resource: file,
+          isPrivate: this.isPrivate,
+          thumb: file.file_url,
+          blobSignedId: file.signed_id,
+        });
+      });
+    },
     removeAttachment(attachments) {
       this.attachedFiles = attachments;
     },
@@ -1533,13 +1651,15 @@ export default {
 
       return payload;
     },
-    // The member inbox picked in a group (GroupSendAsPicker) goes on every public part of the
-    // reply, split or not; the server checks it (Whatsapp::Groups::SendAs).
-    setSendAsInPayload(payload) {
-      if (!this.sendAsInboxId || !this.isGroupConversation || payload.private) {
-        return payload;
+    // In a WhatsApp group's consolidated view, every part of the reply goes to the replica picked
+    // (GroupReplicaSendAs), and a note quoting another replica's note to that replica.
+    setSendAsInPayload(original) {
+      if (original.private && this.noteReplyConversationId) {
+        return { ...original, conversationId: this.noteReplyConversationId };
       }
-      return { ...payload, sendAsInboxId: this.sendAsInboxId };
+      return this.sendingReplica
+        ? { ...original, conversationId: this.sendingReplica.id }
+        : original;
     },
     getMultipleMessagesPayload(message) {
       const multipleMessagePayload = [];
@@ -1557,9 +1677,8 @@ export default {
         let caption =
           textGoesApart || audioTakesNoCaption ? '' : messageWithSignature;
         this.attachedFiles.forEach(attachment => {
-          const attachedFile = this.globalConfig.directUploadsEnabled
-            ? attachment.blobSignedId
-            : attachment.resource.file;
+          const attachedFile =
+            attachment.blobSignedId || attachment.resource.file;
           let attachmentPayload = {
             conversationId: this.currentChat.id,
             files: [attachedFile],
@@ -1651,7 +1770,9 @@ export default {
           if (this.globalConfig.directUploadsEnabled) {
             messagePayload.files.push(attachment.blobSignedId);
           } else {
-            messagePayload.files.push(attachment.resource.file);
+            messagePayload.files.push(
+              attachment.blobSignedId || attachment.resource.file
+            );
           }
           if (attachment.isVoiceMessage) {
             messagePayload.isVoiceMessage = true;
@@ -1793,7 +1914,11 @@ export default {
 </script>
 
 <template>
-  <ReplyBoxBanner :message="message" :is-on-private-note="isOnPrivateNote" />
+  <ReplyBoxBanner
+    :message="message"
+    :is-on-private-note="isOnPrivateNote"
+    :sending-replica="sendingReplica"
+  />
   <div class="reply-box" :class="replyBoxClass">
     <ReplyTopPanel
       :mode="replyType"
@@ -1813,15 +1938,12 @@ export default {
       @toggle-copilot="copilot.toggleEditor"
       @execute-copilot-action="executeCopilotAction"
     />
-    <GroupSendAsPicker
-      v-if="isGroupConversation && groupContactId"
-      v-show="!isOnPrivateNote"
-      :key="currentChat.id"
-      v-model="sendAsInboxId"
-      :contact-id="groupContactId"
-      :conversation-id="currentChat.id"
-      :audience-inbox-ids="currentChat.audience_inbox_ids || []"
-      @resolved="sendAsResolved = true"
+    <GroupReplicaSendAs
+      v-if="consolidatedReplicas.length > 1"
+      :key="`replica-send-as-${currentChat.id}`"
+      v-model="replicaTargetId"
+      :chat-id="currentChat.id"
+      :replicas="consolidatedReplicas"
     />
     <ArticleSearchPopover
       v-if="showArticleSearchPopover && connectedPortalSlug"
@@ -1872,18 +1994,51 @@ export default {
           @play="recordingAudioState = 'playing'"
           @pause="recordingAudioState = 'paused'"
         />
+        <div
+          v-if="
+            copilot.noReplyReason.value !== null &&
+            !copilot.isActive.value &&
+            !showAudioRecorderEditor
+          "
+          class="mt-2 mb-1 flex items-start gap-2 rounded-lg bg-n-amber-3 ps-2.5 pe-1.5 py-2 text-xs leading-5 text-n-amber-11"
+          data-testid="copilot-no-reply-note"
+        >
+          <span class="flex h-5 shrink-0 items-center">
+            <span class="i-lucide-info size-3.5" />
+          </span>
+          <span dir="auto" class="flex-1 leading-5">
+            <span class="font-medium">
+              {{ $t('INTEGRATION_SETTINGS.OPEN_AI.AGENT_NOTE_LABEL') }}
+            </span>
+            {{
+              $t('INTEGRATION_SETTINGS.OPEN_AI.NO_REPLY_NEEDED', {
+                reason: copilot.noReplyReason.value,
+              }).trim()
+            }}
+          </span>
+          <NextButton
+            ghost
+            xs
+            amber
+            icon="i-lucide-x"
+            class="shrink-0 -my-0.5 text-n-amber-11"
+            :aria-label="$t('GENERAL.CLOSE')"
+            @click="copilot.dismissNoReplyReason()"
+          />
+        </div>
         <CopilotEditorSection
           v-if="copilot.isActive.value && !showAudioRecorderEditor"
           :show-copilot-editor="copilot.showEditor.value"
           :is-generating-content="copilot.isGenerating.value"
           :generated-content="copilot.generatedContent.value"
+          :agent-note="copilot.agentNote.value"
           :placeholder="$t('CONVERSATION.FOOTER.COPILOT_MSG_INPUT')"
           @focus="onFocus"
           @blur="onBlur"
           @clear-selection="clearEditorSelection"
           @close="copilot.showEditor.value = false"
           @content-ready="copilot.setContentReady"
-          @send="copilot.sendFollowUp"
+          @send="sendCopilotFollowUp"
         />
         <WootMessageEditor
           v-else-if="!showAudioRecorderEditor"
@@ -1919,6 +2074,7 @@ export default {
           @toggle-variables-menu="toggleVariablesMenu"
           @toggle-macros-menu="toggleMacrosMenu"
           @execute-macro="onExecuteMacro"
+          @attach-canned-files="attachCannedFiles"
           @clear-selection="clearEditorSelection"
           @execute-copilot-action="executeCopilotAction"
         >
@@ -1969,7 +2125,7 @@ export default {
         key="copilot-bottom-panel"
         :is-generating-content="copilot.isButtonDisabled.value"
         @submit="onSubmitCopilotReply"
-        @cancel="copilot.reset"
+        @cancel="() => copilot.reset()"
       />
       <ReplyBottomPanel
         v-else
@@ -1999,9 +2155,7 @@ export default {
         :message="message"
         :portal-slug="connectedPortalSlug"
         :new-conversation-modal-active="newConversationModalActive"
-        :show-schedule-options="
-          !isPrivate && (!isGroupConversation || !!sendAsInboxId)
-        "
+        :show-schedule-options="!isPrivate"
         @select-whatsapp-template="openWhatsappTemplateModal"
         @select-content-template="openContentTemplateModal"
         @toggle-insert-article="toggleInsertArticle"
@@ -2030,11 +2184,10 @@ export default {
 
     <ScheduledMessageModal
       v-model:show="showScheduledMessageModal"
-      :conversation-id="conversationId"
-      :inbox-id="inbox.id"
+      :conversation-id="sendingConversationId"
+      :inbox-id="sendingInboxId"
       :initial-content="message"
       :initial-attachment="attachedFiles[0] || null"
-      :send-as-inbox-id="isGroupConversation ? sendAsInboxId : null"
       @scheduled-message-created="onScheduledMessageCreated"
     />
     <ConversationResolveAttributesModal

@@ -99,8 +99,7 @@ class ConversationFinder
     return unless params[:inbox_id]
 
     inbox_ids = @current_user.assigned_inboxes.where(id: params[:inbox_id]).pluck(:id)
-    # A WhatsApp group shows under every inbox it is on in (GroupAudience).
-    @conversations = @conversations.through_inboxes(inbox_ids)
+    @conversations = @conversations.where(inbox_id: inbox_ids)
   end
 
   def find_all_conversations
@@ -151,9 +150,10 @@ class ConversationFinder
     return unless params[:q]
 
     allowed_message_types = [Message.message_types[:incoming], Message.message_types[:outgoing]]
-    @conversations = conversations.joins(:messages).where('messages.content ILIKE :search', search: "%#{params[:q]}%")
+    matches = Message.content_search_sql('ILIKE :search', account_id: current_account.id)
+    @conversations = conversations.joins(:messages).where(matches, search: "%#{params[:q]}%")
                                   .where(messages: { message_type: allowed_message_types }).includes(:messages)
-                                  .where('messages.content ILIKE :search', search: "%#{params[:q]}%")
+                                  .where(matches, search: "%#{params[:q]}%")
                                   .where(messages: { message_type: allowed_message_types })
   end
 
@@ -208,7 +208,7 @@ class ConversationFinder
   def conversations_base_query
     @conversations.includes(
       :taggings, :team, :contact_inbox, { assignee: { avatar_attachment: [:blob] } }, { contact: { avatar_attachment: [:blob] } }
-    ).preload(inbox: :channel, ai_assignee: { avatar_attachment: [:blob] })
+    ).preload(:conversation_participants, inbox: :channel, ai_assignee: { avatar_attachment: [:blob] })
   end
 
   def conversations
@@ -224,4 +224,5 @@ class ConversationFinder
     end
   end
 end
+ConversationFinder.prepend(ConversationFinder::GroupConsolidation)
 ConversationFinder.prepend_mod_with('ConversationFinder')

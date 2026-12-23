@@ -1,15 +1,23 @@
-# The hidden inbox each account keeps its WhatsApp group conversations in (#1050). A group has one
-# conversation in the account, kept here for as long as the group exists, whatever happens to the
-# real inboxes whose numbers are in it: turning the group on or off in one of them, deleting one,
-# converting one to another provider or its number leaving the group only changes who sees the
-# conversation (GroupAudience) and which numbers it is answered through (Whatsapp::Groups::SendAs).
+# The hidden inbox the releases from #1050 to #1129 kept each account's WhatsApp group conversations
+# in. Since checkpoint 4 (#1138) a group lives in its replicas (Whatsapp::Groups::Replicas), and this
+# inbox is only a staging area nobody sees: the group's row here carries its filing boundary, and a
+# group the upgrade has not moved yet (a failed move, or a restore from .156.1 or .177.1 still waiting,
+# Whatsapp::Groups::Replicas.standing) files here until it moves. Its conversations and the
+# conversations it held before the move stay, unseen (Account#conversations leaves them out), for the
+# rollback of the move (Whatsapp::Groups::ReplicaMigration::Rollback).
 #
-# It has no number, no agents, no bot, no working hours, no assignment and no automatic messages,
-# so nothing configured on a real inbox reaches a group's conversation. It is built on the API
-# channel, which talks to no provider, and Account#inboxes leaves it out, so no listing, settings
-# page, channel picker or inbox filter shows it. Reports do, through Account#inboxes_with_system.
+# It has no number, no agents, no bot, no working hours, no assignment and no automatic messages. It
+# is built on the API channel, which talks to no provider, and Account#inboxes leaves it out, so no
+# listing, settings page, channel picker or inbox filter shows it.
 module Whatsapp::Groups::SystemInbox
-  NAME = 'Grupos do WhatsApp'.freeze
+  # Nameless: code that prints an inbox straight from the model shows nothing internal (#1100).
+  NAME = ''.freeze
+  # How it is set up, on top of the columns' defaults: nothing a real inbox does for its
+  # conversations (assignment, greeting, CSAT, working hours, email collection) runs here.
+  SETTINGS = {
+    enable_auto_assignment: false, greeting_enabled: false, csat_survey_enabled: false, working_hours_enabled: false,
+    enable_email_collect: false, lock_to_single_conversation: true, allow_messages_after_resolved: true
+  }.freeze
 
   module_function
 
@@ -28,19 +36,22 @@ module Whatsapp::Groups::SystemInbox
   # A row holding an id that addresses no group (taken before a member row had the group's id) is
   # given the group's id the next time the group is turned on.
   def row_for!(group_contact)
+    Whatsapp::Groups::Replicas.forget(group_contact)
     inbox = for!(group_contact.account)
-    row = begin
-      ContactInbox.find_or_create_by!(contact_id: group_contact.id, inbox_id: inbox.id) do |created|
-        created.source_id = group_source_id(group_contact)
-      end
-    rescue ActiveRecord::RecordNotUnique
-      ContactInbox.find_by!(contact_id: group_contact.id, inbox_id: inbox.id)
+    readdress(group_row(group_contact, inbox) || create_row(group_contact, inbox), group_contact)
+  end
+
+  # In a savepoint, as find_or_create_by! took it: a row another process created first aborts only the insert.
+  def create_row(group_contact, inbox)
+    ContactInbox.transaction(requires_new: true) do
+      ContactInbox.create!(contact: group_contact, inbox: inbox, source_id: group_source_id(group_contact))
     end
-    readdress(row, group_contact)
+  rescue ActiveRecord::RecordNotUnique
+    group_row(group_contact, inbox) || raise
   end
 
   def readdress(row, group_contact)
-    return row if row.source_id.to_s.split('@').first&.match?(Whatsapp::Groups::SendAs::GROUP_ID)
+    return row if addresses_a_group?(row)
 
     source_id = group_source_id(group_contact)
     row.update!(source_id: source_id) if Whatsapp::Groups::SendAs.addresses_group?(group_contact, source_id)
@@ -48,12 +59,16 @@ module Whatsapp::Groups::SystemInbox
   end
 
   # Nil for a group that was never turned on anywhere.
-  def row_for(group_contact)
-    inbox = find(group_contact.account)
-    return if inbox.nil?
+  def row_for(group_contact) = (inbox = find(group_contact.account)) && group_row(group_contact, inbox)
 
-    ContactInbox.find_by(contact_id: group_contact.id, inbox_id: inbox.id)
+  # An install back from .177.1 or .156.1 can hold a second row of the group here, with a generated
+  # source id (#1097). The row that addresses the group is the group's, else the oldest: never
+  # whichever the database hands back first, which once readdressed collided with the group's own (#1160).
+  def group_row(group_contact, inbox)
+    ContactInbox.where(contact_id: group_contact.id, inbox_id: inbox.id).min_by { |row| [addresses_a_group?(row) ? 0 : 1, row.id] }
   end
+
+  def addresses_a_group?(row) = row.source_id.to_s.split('@').first&.match?(Whatsapp::Groups::SendAs::GROUP_ID)
 
   def system?(inbox) = inbox.present? && inbox.whatsapp_groups_system?
 
@@ -62,6 +77,9 @@ module Whatsapp::Groups::SystemInbox
   # the group is on. Nothing to serialize for a group never turned on: it files nothing. Reentrant,
   # since a change of membership can run inside a delivery that already holds it.
   def under_group_lock(group_contact, ttl: Whatsapp::Session::Inbound::Locks::CHAT_LOCK_TTL, &)
+    # A group moved to replicas keeps its row here for a rollback, and files under its replicas' locks.
+    return under_replica_locks(group_contact, ttl: ttl, &) if Whatsapp::Groups::Replicas.group?(group_contact)
+
     row = row_for(group_contact)
     return yield if row.nil?
 
@@ -96,6 +114,29 @@ module Whatsapp::Groups::SystemInbox
     end
   end
 
+  # A group filed in replicas has no group lock: a change to its membership takes every member's
+  # replica lock (Whatsapp::Groups::ReplicaFiling#with_replica_lock), in inbox order, so no inbox files
+  # in the middle of it.
+  def under_replica_locks(group_contact, ttl:, &block)
+    rows = ContactInbox.where(contact_id: group_contact.id).where.not(source_id: [nil, '']).includes(:inbox).order(:inbox_id).to_a
+    rows.reverse.reduce(block) { |inner, row| -> { with_replica_lock(row.inbox, row.source_id, ttl: ttl, &inner) } }.call
+  end
+
+  # One inbox's lock on its replica of the group, which a thread already holding it does not wait on.
+  def with_replica_lock(inbox, source_id, ttl:)
+    name = "replica:#{source_id}"
+    key = [inbox.id, name]
+    held = (Thread.current[:whatsapp_group_locks] ||= Set.new)
+    return yield if held.include?(key)
+
+    Whatsapp::Session::Inbound::Locks.with_chat_lock(inbox, name, wait: Whatsapp::Groups::Admission::LOCK_WAIT, ttl: ttl) do
+      held << key
+      yield
+    ensure
+      held.delete(key)
+    end
+  end
+
   # Moves the group's boundary to `since`, never back.
   def move_boundary!(row, since)
     current = row.group_filed_since
@@ -118,9 +159,7 @@ module Whatsapp::Groups::SystemInbox
       # rubocop:disable Rails/SkipsModelValidations
       id = Inbox.insert!(
         { account_id: account.id, name: NAME, channel_type: channel.class.name, channel_id: channel.id,
-          whatsapp_groups_system: true, enable_auto_assignment: false, greeting_enabled: false,
-          csat_survey_enabled: false, working_hours_enabled: false, enable_email_collect: false,
-          lock_to_single_conversation: true, allow_messages_after_resolved: true, created_at: now, updated_at: now },
+          whatsapp_groups_system: true, created_at: now, updated_at: now, **SETTINGS },
         returning: :id
       ).first['id']
       # rubocop:enable Rails/SkipsModelValidations

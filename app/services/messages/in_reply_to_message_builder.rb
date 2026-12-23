@@ -10,12 +10,24 @@ class Messages::InReplyToMessageBuilder
   private
 
   def set_in_reply_to_attribute
-    @message.content_attributes[:in_reply_to_external_id] = in_reply_to_message.try(:source_id)
+    @message.content_attributes[:in_reply_to_external_id] = in_reply_to_external_id
     @message.content_attributes[:in_reply_to] = in_reply_to_message.try(:id)
   end
 
+  # Incoming messages keep the provider's id when the quoted message lives in another conversation.
+  # Outgoing messages drop it, because senders forward it to the provider as reply context.
+  def in_reply_to_external_id
+    return in_reply_to_message&.source_id || @in_reply_to_external_id if @message.incoming?
+
+    in_reply_to_message.try(:source_id)
+  end
+
   def in_reply_to_message
-    return conversation.messages.find_by(id: @in_reply_to) if @in_reply_to.present?
+    # A WhatsApp group replica may be quoting a sibling replica's row of the same group message,
+    # picked in the group's consolidated view (Whatsapp::Groups::Consolidation.own_row).
+    if @in_reply_to.present?
+      return conversation.messages.find_by(id: @in_reply_to) || Whatsapp::Groups::Consolidation.own_row(conversation, @in_reply_to)
+    end
 
     return conversation.messages.find_by(source_id: @in_reply_to_external_id) if @in_reply_to_external_id
 

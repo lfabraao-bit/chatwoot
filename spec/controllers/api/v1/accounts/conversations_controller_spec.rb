@@ -36,6 +36,16 @@ RSpec.describe 'Conversations API', type: :request do
         expect(body[:data][:payload].first[:last_message_at]).to eq(message.reload.created_at.to_f)
       end
 
+      it 'lists the users participating in each conversation' do
+        create(:conversation_participant, conversation: conversation, account: account, user: agent)
+
+        get "/api/v1/accounts/#{account.id}/conversations", headers: agent.create_new_auth_token, as: :json
+
+        expect(response).to have_http_status(:success)
+        payload = response.parsed_body.dig('data', 'payload')
+        expect(payload.first.dig('meta', 'participant_ids')).to eq([agent.id])
+      end
+
       it 'sorts by latest public message with empty conversations last' do
         account.enable_features!(:last_message_sort)
         first = create(:message, conversation: conversation, account: account, created_at: 1.hour.ago)
@@ -2491,6 +2501,19 @@ RSpec.describe 'Conversations API', type: :request do
       end.not_to have_enqueued_job(Whatsapp::Session::ConversationHistoryMediaJob)
 
       expect(response).to have_http_status(:unauthorized)
+    end
+
+    # Bug: a group's conversation is kept in the system inbox, an API inbox, and was refused there.
+    # Nobody opens a conversation of the system inbox since #1138, so nothing is fetched from it.
+    it 'fetches nothing for a group conversation kept in the system inbox' do
+      admin = create(:user, account: account, role: :administrator)
+      group = create(:conversation, account: account, inbox: Whatsapp::Groups::SystemInbox.for!(account), group_type: :group)
+
+      expect do
+        post "/api/v1/accounts/#{account.id}/conversations/#{group.display_id}/fetch_history_media", headers: admin.create_new_auth_token, as: :json
+      end.not_to have_enqueued_job(Whatsapp::Session::ConversationHistoryMediaJob)
+
+      expect(response).to have_http_status(:not_found)
     end
 
     it 'refuses an inbox the session layer does not serve' do

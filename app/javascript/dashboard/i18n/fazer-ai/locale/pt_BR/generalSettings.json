@@ -34,6 +34,9 @@
           "LOGO_ERROR": "Não foi possível atualizar a logo"
         }
       }
+    },
+    "UPDATE": {
+      "LOCALE_APPLY_ERROR": "Configurações da conta salvas, mas o novo idioma não pôde ser carregado. Recarregue a página para vê-lo."
     }
   },
   "NOTIFICATIONS_PAGE": {
@@ -46,12 +49,6 @@
     "COMMANDS": {
       "PIN_CONVERSATION": "Fixar conversa",
       "UNPIN_CONVERSATION": "Desafixar conversa"
-    },
-    "FOOTER": {
-      "SELECT": "para selecionar",
-      "NAVIGATE": "para navegar",
-      "CLOSE": "para fechar",
-      "PARENT": "para voltar ao nível anterior"
     }
   }
 }

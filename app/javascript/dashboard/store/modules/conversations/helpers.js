@@ -46,17 +46,8 @@ export const isStaleConversation = (incoming, existing) =>
 export const filterByStatus = (chatStatus, filterStatus) =>
   filterStatus === 'all' ? true : chatStatus === filterStatus;
 
-// A WhatsApp group's conversation is seen through every inbox the group is on in
-// (`audience_inbox_ids`), not only the one that keeps it.
-export const filterByInbox = (
-  shouldFilter,
-  inboxId,
-  chatInboxId,
-  audienceInboxIds = []
-) => {
-  const isOnInbox =
-    Number(inboxId) === chatInboxId ||
-    audienceInboxIds.includes(Number(inboxId));
+export const filterByInbox = (shouldFilter, inboxId, chatInboxId) => {
+  const isOnInbox = Number(inboxId) === chatInboxId;
   return inboxId ? isOnInbox && shouldFilter : shouldFilter;
 };
 
@@ -99,7 +90,6 @@ export const applyPageFilters = (conversation, filters) => {
   const {
     status: chatStatus,
     inbox_id: chatInboxId,
-    audience_inbox_ids: audienceInboxIds = [],
     labels: chatLabels = [],
     meta = {},
     first_reply_created_at: firstReplyOn,
@@ -110,12 +100,7 @@ export const applyPageFilters = (conversation, filters) => {
   const { id: chatTeamId } = team;
 
   let shouldFilter = filterByStatus(chatStatus, status);
-  shouldFilter = filterByInbox(
-    shouldFilter,
-    inboxId,
-    chatInboxId,
-    audienceInboxIds
-  );
+  shouldFilter = filterByInbox(shouldFilter, inboxId, chatInboxId);
   shouldFilter = filterByTeam(shouldFilter, teamId, chatTeamId);
   shouldFilter = filterByLabel(shouldFilter, labels, chatLabels);
   shouldFilter = filterByGroupType(shouldFilter, groupType, chatGroupType);
@@ -185,17 +170,18 @@ export const applyRoleFilter = (
   const isUnassigned = !conversation.meta.assignee;
   const isAssignedToUser = humanAssignee(conversation)?.id === currentUserId;
 
-  // Check unassigned management permission
-  if (permissions.includes('conversation_unassigned_manage')) {
-    return isUnassigned || isAssignedToUser;
-  }
+  const participantIds = conversation.meta.participant_ids || [];
+  const isParticipant = participantIds.includes(currentUserId);
 
-  // Check participating conversation management permission
-  if (permissions.includes('conversation_participating_manage')) {
-    return isAssignedToUser;
-  }
+  // Each permission grants its own access, like ConversationPolicy on the server
+  const canManageUnassigned =
+    permissions.includes('conversation_unassigned_manage') &&
+    (isUnassigned || isAssignedToUser);
+  const canManageParticipating =
+    permissions.includes('conversation_participating_manage') &&
+    (isAssignedToUser || isParticipant);
 
-  return false;
+  return canManageUnassigned || canManageParticipating;
 };
 
 export const isLastMessageSort = key =>
@@ -290,4 +276,32 @@ export const sortComparator = (a, b, sortKey, pinnedAtById = {}) => {
   const [sortMethod, sortDirection] =
     SORT_OPTIONS[sortKey] || SORT_OPTIONS.last_activity_at_desc;
   return sortConfig[sortMethod](a, b, sortDirection);
+};
+
+// MessageFinder's page size: a first page shorter than this is the whole thread.
+export const MESSAGE_PAGE_SIZE = 20;
+
+export const holdsTheStart = chat =>
+  Boolean(
+    chat.allMessagesLoaded ||
+      (chat.dataFetched && chat.messages.length < MESSAGE_PAGE_SIZE)
+  );
+
+// Imported history is older than what the thread shows, so it goes in by time
+// rather than at the end. Older than the first loaded message, it only goes in
+// when the thread is loaded back to its start: otherwise the older pages are
+// still to be fetched, and the first message is the cursor they are fetched
+// from, so putting history in front of it would skip everything in between.
+// It is on the server either way, and paging back brings it.
+export const insertImported = (chat, message) => {
+  const first = chat.messages[0];
+  const before = other =>
+    other.created_at > message.created_at ||
+    (other.created_at === message.created_at && other.id > message.id);
+  if (!first || before(first)) {
+    if (!holdsTheStart(chat)) return;
+    chat.allMessagesLoaded = true;
+  }
+  const at = chat.messages.findIndex(before);
+  chat.messages.splice(at === -1 ? chat.messages.length : at, 0, message);
 };
